@@ -1,22 +1,25 @@
-//! Remote brightness. This separate, click-through Wayland surface uses alpha
-//! even when the main software renderer can only present opaque RGB pixels.
-use anyhow::{Context, Result};
+//! Remote brightness. Separate, click-through Wayland surfaces, one over each monitor,
+//! use alpha even when the main software renderer can only present opaque RGB pixels.
+use crate::wire::{self, Wire};
+use anyhow::Result;
 use std::{
-    env,
-    io::{ErrorKind, Write},
-    os::{fd::AsFd, unix::net::UnixStream},
-    path::PathBuf,
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    os::fd::AsFd,
     thread,
+    time::Duration,
 };
-use tokio::{io::Interest, sync::watch};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, sleep_until},
+};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle,
-    backend::WaylandError,
-    delegate_noop,
+    Connection, Dispatch, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer,
         wl_compositor::WlCompositor,
+        wl_output::WlOutput,
         wl_region::WlRegion,
         wl_registry,
         wl_shm::{Format, WlShm},
@@ -73,7 +76,7 @@ impl Dimmer {
             .name("remote-dimmer".into())
             .spawn(move || {
                 if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_io()
+                    .enable_all()
                     .build()
                 {
                     runtime.block_on(worker(rx));
@@ -86,34 +89,30 @@ impl Dimmer {
 }
 
 async fn worker(mut rx: watch::Receiver<u8>) {
+    let mut failures = 0;
     loop {
         let value = *rx.borrow_and_update();
         if value > 0 {
-            let result = match connect() {
+            let result = match wire::connect() {
                 Ok(connection) => overlay(connection, &mut rx).await,
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                // A missing protocol must leave the screen undimmed.
+                // A missing protocol must leave the screen undimmed, but a monitor that
+                // vanished at the wrong moment should not end dimming for good.
                 eprintln!("Remote dimming unavailable ({error})");
+                failures += 1;
+                if failures < 4 {
+                    sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
             }
+            failures = 0;
         }
         if rx.changed().await.is_err() {
             break;
         }
     }
-}
-
-// An independent connection must not take ownership of the shell's inherited
-// WAYLAND_SOCKET file descriptor.
-fn connect() -> Result<Connection> {
-    let mut path =
-        PathBuf::from(env::var_os("WAYLAND_DISPLAY").context("Missing WAYLAND_DISPLAY")?);
-    if !path.is_absolute() {
-        let runtime = env::var_os("XDG_RUNTIME_DIR").context("Missing XDG_RUNTIME_DIR")?;
-        path = PathBuf::from(runtime).join(path);
-    }
-    Ok(Connection::from_socket(UnixStream::connect(path)?)?)
 }
 
 // A single immutable SHM pool contains all 1x1 premultiplied black pixels.
@@ -122,14 +121,32 @@ fn pixels() -> Vec<u8> {
     (0..=MAX_ALPHA).flat_map(|a| [0, 0, 0, a]).collect()
 }
 
-#[derive(Default)]
-struct State {
-    size: Option<(i32, i32)>,
-    dirty: bool,
-    closed: bool,
+/// How long to leave a monitor alone after the compositor closed its sheet.
+const RETRY: Duration = Duration::from_millis(500);
+
+/// The dark sheet over one monitor.
+struct Shade {
+    surface: WlSurface,
+    viewport: WpViewport,
+    role: ZwlrLayerSurfaceV1,
+}
+impl Drop for Shade {
+    fn drop(&mut self) {
+        self.role.destroy();
+        self.viewport.destroy();
+        self.surface.destroy();
+    }
 }
 
-impl State {
+#[derive(Default)]
+struct Sheet {
+    size: Option<(i32, i32)>,
+    dirty: bool,
+    shown: u8,
+    closed: bool,
+    shade: Option<Shade>,
+}
+impl Sheet {
     fn configure(&mut self, width: u32, height: u32) {
         self.size = match (i32::try_from(width), i32::try_from(height)) {
             (Ok(w), Ok(h)) if w > 0 && h > 0 => Some((w, h)),
@@ -139,6 +156,30 @@ impl State {
     }
 }
 
+/// Both are keyed by the registry name of the monitor.
+#[derive(Default)]
+struct State {
+    monitors: BTreeSet<u32>,
+    sheets: BTreeMap<u32, Sheet>,
+}
+impl State {
+    /// Drop the sheets that lost their monitor or were closed. True if one was closed.
+    fn tidy(&mut self) -> bool {
+        let closed = self.sheets.values().any(|s| s.closed);
+        self.sheets
+            .retain(|name, s| !s.closed && self.monitors.contains(name));
+        closed
+    }
+    fn bare(&self) -> Vec<u32> {
+        self.monitors
+            .iter()
+            .filter(|name| !self.sheets.contains_key(name))
+            .copied()
+            .collect()
+    }
+}
+
+/// Runs until the brightness is full again, following monitors as they come and go.
 async fn overlay(connection: Connection, rx: &mut watch::Receiver<u8>) -> Result<()> {
     let (globals, mut queue) = registry_queue_init::<State>(&connection)?;
     let qh = queue.handle();
@@ -150,95 +191,110 @@ async fn overlay(connection: Connection, rx: &mut watch::Receiver<u8>) -> Result
     let mut file = tempfile::tempfile()?;
     file.write_all(&bytes)?;
     let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, &qh, ());
-    let surface = compositor.create_surface(&qh, ());
-    let viewport = viewporter.get_viewport(&surface, &qh, ());
-    let role = shell.get_layer_surface(
-        &surface,
-        None,
-        Layer::Overlay,
-        "niri-desktop-dimmer".into(),
-        &qh,
-        (),
-    );
-    role.set_size(0, 0);
-    role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
-    role.set_exclusive_zone(-1);
-    role.set_keyboard_interactivity(KeyboardInteractivity::None);
-    let empty = compositor.create_region(&qh, ());
-    surface.set_input_region(Some(&empty));
-    empty.destroy();
-    surface.commit(); // The compositor must configure us before we attach a buffer.
+    let cover = |name: u32| {
+        let output: WlOutput = globals.registry().bind(name, 1, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let viewport = viewporter.get_viewport(&surface, &qh, ());
+        let role = shell.get_layer_surface(
+            &surface,
+            Some(&output),
+            Layer::Overlay,
+            "niri-desktop-dimmer".into(),
+            &qh,
+            name,
+        );
+        role.set_size(0, 0);
+        role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+        role.set_exclusive_zone(-1);
+        role.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let empty = compositor.create_region(&qh, ());
+        surface.set_input_region(Some(&empty));
+        empty.destroy();
+        surface.commit(); // The compositor must configure us before we attach a buffer.
+        Shade {
+            surface,
+            viewport,
+            role,
+        }
+    };
 
-    // The duplicate only signals readiness. The Wayland guard owns every read,
-    // including ancillary file descriptors, on the original socket.
-    let socket = UnixStream::from(connection.as_fd().try_clone_to_owned()?);
-    socket.set_nonblocking(true)?;
-    let socket = tokio::net::UnixStream::from_std(socket)?;
-    let mut state = State::default();
-    let mut shown = 0;
+    let wire = Wire::new(&connection)?;
+    let mut state = State {
+        monitors: globals.contents().with_list(|all| {
+            all.iter()
+                .filter(|g| g.interface == "wl_output")
+                .map(|g| g.name)
+                .collect()
+        }),
+        ..Default::default()
+    };
+    let mut wait = None;
     loop {
         queue.dispatch_pending(&mut state)?;
         let alpha = *rx.borrow_and_update();
-        if alpha == 0 || rx.has_changed().is_err() || state.closed {
+        if alpha == 0 || rx.has_changed().is_err() {
             break;
         }
-        if let Some((w, h)) = state.size
-            && (state.dirty || shown != alpha)
-        {
-            let buffer =
-                pool.create_buffer(i32::from(alpha) * 4, 1, 1, 4, Format::Argb8888, &qh, ());
-            viewport.set_destination(w, h);
-            surface.attach(Some(&buffer), 0, 0);
-            surface.damage(0, 0, w, h);
-            surface.commit();
-            shown = alpha;
-            state.dirty = false;
+        if state.tidy() {
+            wait = Some(Instant::now() + RETRY);
         }
-        queue.flush()?;
-        let Some(guard) = queue.prepare_read() else {
-            continue;
-        };
-        tokio::select! {
-            _ = rx.changed() => drop(guard),
-            ready = socket.readable() => {
-                ready?;
-                let read = socket.try_io(Interest::READABLE, || guard.read().map_err(|e| match e {
-                    WaylandError::Io(error) => error,
-                    error => std::io::Error::other(error),
-                }));
-                if let Err(error) = read && error.kind() != ErrorKind::WouldBlock {
-                    return Err(error.into());
-                }
+        if wait.is_none_or(|until| until <= Instant::now()) {
+            wait = None;
+            for name in state.bare() {
+                let shade = Some(cover(name));
+                state.sheets.insert(
+                    name,
+                    Sheet {
+                        shade,
+                        ..Default::default()
+                    },
+                );
             }
         }
+        for sheet in state.sheets.values_mut() {
+            if let (Some((w, h)), Some(shade)) = (sheet.size, &sheet.shade)
+                && (sheet.dirty || sheet.shown != alpha)
+            {
+                let buffer =
+                    pool.create_buffer(i32::from(alpha) * 4, 1, 1, 4, Format::Argb8888, &qh, ());
+                shade.viewport.set_destination(w, h);
+                shade.surface.attach(Some(&buffer), 0, 0);
+                shade.surface.damage(0, 0, w, h);
+                shade.surface.commit();
+                sheet.shown = alpha;
+                sheet.dirty = false;
+            }
+        }
+        tokio::select! {
+            _ = rx.changed() => {}
+            () = sleep_until(wait.unwrap_or_else(Instant::now)), if wait.is_some() => {}
+            read = wire.read(&mut queue) => read?,
+        }
     }
-    role.destroy();
-    viewport.destroy();
-    surface.destroy();
+    drop(state);
     pool.destroy();
     connection.flush()?;
     Ok(())
 }
 
-impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
+impl Dispatch<ZwlrLayerSurfaceV1, u32> for State {
     fn event(
         state: &mut Self,
         role: &ZwlrLayerSurfaceV1,
         event: layer::Event,
-        _: &(),
+        name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let layer::Event::Configure { serial, .. } = event {
+            role.ack_configure(serial);
+        }
+        let Some(sheet) = state.sheets.get_mut(name) else {
+            return;
+        };
         match event {
-            layer::Event::Configure {
-                serial,
-                width,
-                height,
-            } => {
-                role.ack_configure(serial);
-                state.configure(width, height);
-            }
-            layer::Event::Closed => state.closed = true,
+            layer::Event::Configure { width, height, .. } => sheet.configure(width, height),
+            layer::Event::Closed => sheet.closed = true,
             _ => (),
         }
     }
@@ -261,17 +317,29 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for State {
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
+        event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        match event {
+            wl_registry::Event::Global {
+                name, interface, ..
+            } if interface == "wl_output" => {
+                state.monitors.insert(name);
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                state.monitors.remove(&name);
+            }
+            _ => (),
+        }
     }
 }
 
 delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore WlOutput);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore WlSurface);
@@ -327,17 +395,51 @@ mod tests {
 
     #[test]
     fn viewport_follows_configures_and_rejects_invalid_sizes() {
-        let mut state = State::default();
-        assert_eq!(state.size, None);
+        let mut sheet = Sheet::default();
+        assert_eq!(sheet.size, None);
         for (width, height) in [(1280, 800), (2294, 1441), (1920, 1080)] {
-            state.dirty = false;
-            state.configure(width, height);
-            assert!(state.dirty);
-            assert_eq!(state.size, Some((width as i32, height as i32)));
+            sheet.dirty = false;
+            sheet.configure(width, height);
+            assert!(sheet.dirty);
+            assert_eq!(sheet.size, Some((width as i32, height as i32)));
         }
         for bad in [0, u32::MAX] {
-            state.configure(bad, 800);
-            assert_eq!(state.size, None);
+            sheet.configure(bad, 800);
+            assert_eq!(sheet.size, None);
         }
+    }
+
+    #[test]
+    fn every_monitor_gets_exactly_one_sheet() {
+        let mut state = State {
+            monitors: BTreeSet::from([4, 9]),
+            ..Default::default()
+        };
+        assert_eq!(state.bare(), [4, 9]);
+        for name in state.bare() {
+            state.sheets.insert(name, Sheet::default());
+        }
+        assert!(!state.tidy() && state.bare().is_empty());
+
+        // A monitor that is gone needs no retry; a closed sheet on a present one does.
+        state.monitors.remove(&9);
+        state.monitors.insert(12);
+        assert!(!state.tidy());
+        assert_eq!(state.bare(), [12]);
+        state.sheets.get_mut(&4).unwrap().closed = true;
+        assert!(state.tidy());
+        assert_eq!(state.bare(), [4, 12]);
+    }
+
+    /// Dims for a while, so that an outside script can look at the surfaces.
+    #[test]
+    #[ignore = "requires a nested compositor and NIRI_DIMMER_TEST=seconds"]
+    fn dims_a_nested_compositor() {
+        let seconds = std::env::var("NIRI_DIMMER_TEST").unwrap().parse().unwrap();
+        let mut dimmer = Dimmer::new();
+        dimmer.set(0.5);
+        thread::sleep(Duration::from_secs(seconds));
+        dimmer.set(0.);
+        thread::sleep(Duration::from_secs(1));
     }
 }

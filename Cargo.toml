@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "wayland", "tokio", "image-without-codecs", "svg", "advanced", "canvas", "advanced-shaping"] }
+iced_runtime = "0.14"
 iced_layershell = { version = "0.19.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -14,14 +15,29 @@ dirs = "6"
 anyhow = "1"
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-wayland-protocols = { version = "0.32", features = ["client"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 tempfile = "3"
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-tokio = { version = "1", features = ["net", "sync", "rt", "time", "io-util", "process", "macros"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
+tokio = { version = "1", features = ["net", "sync", "rt", "time", "io-util", "process", "signal", "macros"] }
+rustix = { version = "1", features = ["event", "fs", "process", "thread"] }
+xkbcommon = "0.8"
+tiny-skia = { version = "0.11", default-features = false }
 
 [profile.dev]
 debug = 0
 
+# Picture scaling is unusably slow in an unoptimised build.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 strip = true
+
+# softbuffer only offers opaque Wayland surfaces, which leaves square corners
+# behind rounded panels. The copy differs in the pixel format alone.
+[patch.crates-io]
+softbuffer = { path = "vendor/softbuffer" }
+# Centred text was only half repainted when it changed, as in every drop-down list.
+# The copy differs in Text::visible_bounds alone.
+iced_graphics = { path = "vendor/iced_graphics" }

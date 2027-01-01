@@ -7,9 +7,9 @@ Wayland layer surfaces. Install the niri compositor separately.
 
 [한국어 사용법](docs/ko.md) · [Keyboard shortcuts](#shortcuts)
 
-![Window layout and dock size controls](docs/desktop.png)
+![A file manager, the control center and the dock](docs/desktop.png)
 
-*Screenshots use an isolated session with synthetic notifications and network data.*
+*Screenshots use an isolated session with invented notifications, music and network data.*
 
 ## Try it
 
@@ -40,18 +40,56 @@ to your distribution. Save your work, log out and select **Niri** at login.
 
 - **Search and pin apps.** Press **Super + D** to find apps, shortcuts and
   commands. Commands open in Ghostty for review before you press Enter.
-  Use **+** on the dock to pin apps and drag icons to reorder them.
+  Use **+** on the dock to pin apps and drag icons to reorder them. Other
+  running apps appear to the right of a line while they have a window. Drag one
+  over the line to pin it, or turn this off with
+  **설정 → 창 → 실행 중인 앱도 표시**.
 - **Switch workspaces.** Click a workspace number in the top bar. Its icons
   show open apps. Browser picture-in-picture windows with recognized English
   or Korean titles follow workspace changes.
 - **Adjust the layout.** Panels scale with the available logical screen size.
   Narrow screens show a shorter clock and hide the tray. Open **설정 → 화면**
-  for display scaling or **설정 → 창 → 독 크기** to size the dock independently
-  from 70% to 160%.
-- **Customize the background.** Right-click the wallpaper to choose a picture,
-  adjust zoom, brightness and blur, or select one of six palettes. Tap **Super**
+  for resolution and scaling from 50% to 200%, or **설정 → 창 → 독 크기** to
+  size the dock independently from 70% to 160%. A new resolution is undone
+  after 12 seconds unless you choose **이대로 두기**.
+
+  ![Window settings with the dock size](docs/settings.png)
+
+- **Capture the screen.** Press **Ctrl + Alt + S** to capture an area, a window
+  or the whole screen, with an optional delay of 3 or 10 seconds.
+- **Customize the background.** Right-click the wallpaper to open the gallery.
+  Choose or add a picture or a plain color, adjust zoom, brightness, blur and
+  color strength, or select one of six palettes. Point at a picture to move your
+  own to the trash or to hide one of the system's. Pictures set as background in
+  the photo or file app are taken over as well. Tap **Super**
   to open the overview with the same wallpaper. Choose light, dark or system
-  default under **설정 → 화면 → 색상 모드**.
+  default under **설정 → 화면 → 색상 모드**. **웹페이지도 어둡게** also darkens
+  light websites in Chrome and related browsers while dark mode is on. Restart
+  the browser to apply it. Dark logos can become hard to see. Only niri follows
+  the color mode, so if you leave niri in dark mode, pages stay dark in GNOME
+  too. Turn the option off first if you do not want that.
+
+### Lock and sleep
+
+Press **Super + Alt + L** or use the power menu to lock the screen. The lock
+screen checks your account password through PAM and starts again if it fails,
+so the desktop stays covered. swaylock remains as a fallback, and its PAM
+service is used when it is installed.
+
+![Lock screen with the wallpaper, the clock and a password field](docs/lock.png)
+
+**설정 → 잠금과 절전** sets automatic locking, turning the screen off, sleep on
+battery or mains power, and what closing the lid does. Automatic actions are
+off until you choose a time, except that the screen turns off one minute after
+you lock it. **잠근 뒤 화면 끄기** switches that off. The screen locks before the
+computer sleeps unless you turn that off. **깨어 있기** in the power menu pauses
+automatic actions, and a cup in the top bar shows that it is on.
+
+If another user or program blocks sleep, the power menu says who and lets you
+continue after administrator approval. With the lid closed, the screen is locked
+instead, and the computer sleeps once nothing is in the way. Over remote desktop,
+only automatic locking runs, because sleep or a dark screen would end the
+connection.
 
 ### Calendar and notifications
 
@@ -66,10 +104,10 @@ to return to the current month. **방해 금지** toggles Do Not Disturb.
 
 Press **Super + Shift + C** for Wi-Fi, Bluetooth, audio, media and brightness.
 Open **설정 → 네트워크** for Wi-Fi and Ethernet status, IP addresses, gateways
-and DNS. When a Wi-Fi adapter is available, **네트워크 선택** opens the
-Wi-Fi picker. Selecting a saved profile leaves the connection unchanged.
-**편집** and **추가** open NetworkManager's editor. Saving an active profile
-may interrupt a remote session.
+and DNS. When a Wi-Fi adapter is available, the Wi-Fi button
+(**주변 네트워크**) opens the Wi-Fi picker. Click a saved connection to edit it
+or **+** (**연결 추가**) to add one. Both open NetworkManager's editor. Saving an
+active connection may interrupt a remote session, so the page asks first.
 
 ![Wi-Fi and Ethernet settings with example connections](docs/network.png)
 
@@ -79,9 +117,11 @@ may interrupt a remote session.
 | --- | --- |
 | Dock favorites | The `org.gnome.shell` schema, provided by `gnome-shell-common` on Ubuntu. Pins are shared with GNOME for this account. |
 | App defaults and wallpaper picker | `xdg-mime` and Zenity |
+| HEIC, AVIF, TIFF and SVG wallpapers | ImageMagick or `glycin-thumbnailer` |
 | Terminal and Korean input | Ghostty, IBus and `ibus-hangul` |
 | Sound and media | PipeWire, WirePlumber, `pactl` and `playerctl` |
 | Devices | `nmcli`, `nm-connection-editor`, `bluetoothctl`, `brightnessctl` and `powerprofilesctl` |
+| Lock and sleep | PAM, systemd-logind and swaylock as a fallback |
 | Session | MATE polkit agent, desktop portals and `xwayland-satellite` for X11 apps |
 
 ## Remote desktop
@@ -89,6 +129,11 @@ may interrupt a remote session.
 The optional RDP server and the previous shell are available on
 the [legacy branch](https://github.com/SteelCrab/niri-desktop/tree/legacy/rdp).
 Installing the main branch does not set up a remote login service.
+
+While that server runs, **설정 → 화면 → 맥에서 보는 화면** sets the size and
+scaling for the next connection. **화면 전송** chooses how the picture is sent:
+**그래픽카드** compresses it as H.264 on an NVIDIA card, **색까지 선명하게** does
+the same with full color detail, and **프로세서** works without a card.
 
 ## Checks
 
@@ -105,9 +150,9 @@ copyright 2024 YaLTeR, under [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt).
 
 ## Shortcuts
 
-Click the **keyboard icon** on the dock or **단축키 안내** in Settings
-(**설정**). Hover over any of the 24 shortcuts to preview its action without
-running it. **Super + Shift + /** opens niri's built-in shortcut overlay.
+Click the keyboard icon on the dock or **단축키** in Settings (**설정**).
+Hover over any of the 27 shortcuts to preview its action without running it.
+**Super + Shift + /** opens niri's built-in shortcut overlay.
 
 ![Shortcut guide previewing Super + T to open a terminal](docs/hotkeys.png)
 
@@ -129,6 +174,7 @@ a shortcut, the last column lists fallback keys defined in
 | Super + Alt + L | Lock the screen | |
 | Super + Shift + E | Show the logout confirmation | Ctrl + Alt + Q |
 | Print Screen | Select an area to capture. Add Ctrl for the whole screen or Alt for the window. | |
+| Ctrl + Alt + S | Open the capture menu | |
 
 ### Windows and workspaces
 

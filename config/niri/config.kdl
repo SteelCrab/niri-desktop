@@ -338,6 +338,18 @@ window-rule {
     open-floating true
 }
 
+// niri-desktop: the wallpaper editor's file and colour dialogs, and the questions of other
+// apps, such as the preview of "set as background" in the photo app.
+window-rule {
+    match title="^배경으로 쓸 사진 고르기$"
+    match title="^배경 색 고르기$"
+    match app-id="^xdg-desktop-portal-gnome$"
+    open-floating true
+    // GTK remembers a size that may be larger than the screen.
+    max-width 1000
+    max-height 640
+}
+
 // Example: block out two password managers from screen capture.
 // (This example rule is commented out with a "/-" in front.)
 /-window-rule {
@@ -382,7 +394,7 @@ binds {
     Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
     Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" search"#; }
     Mod+Shift+C repeat=false hotkey-overlay-title="제어센터" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" control"#; }
-    Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock"; }
+    Super+Alt+L repeat=false hotkey-overlay-title="Lock the Screen" { spawn-sh r#""$HOME/.local/bin/niri-desktop" lock || exec swaylock"#; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument. It's passed verbatim to `sh -c`.
@@ -673,6 +685,7 @@ binds {
     Print { screenshot; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
+    Ctrl+Alt+S repeat=false { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" capture"#; }
 
     // When starting a window screencast, you can pick a special
     // "niri Dynamic Cast Target" stream. Then, use the following binds
@@ -721,7 +734,7 @@ spawn-sh-at-startup "for i in $(seq 20); do ibus engine hangul && break; sleep 0
 spawn-sh-at-startup "for a in /usr/libexec/polkit-mate-authentication-agent-1 /usr/lib/*/polkit-mate/polkit-mate-authentication-agent-1; do [ -x \"$a\" ] && exec \"$a\"; done"
 
 // 테마의 창 테두리 색. 배경화면 편집 창에서 테마를 고르면 바뀐다. 위의 focus-ring 색보다 앞선다
-include "theme/colors.kdl"
+include optional=true "theme/colors.kdl"
 // 설정 앱에서 고른 값. 위의 값보다 나중에 읽으므로 이긴다
 include optional=true "settings.kdl"
 
@@ -731,4 +744,29 @@ include "pip.kdl"
 layer-rule {
     match namespace="^niri-desktop-wallpaper$"
     place-within-backdrop true
+}
+
+// 둥근 패널 아래의 그림자. 모서리 값은 패널이 그리는 모양과 같아야 한다.
+layer-rule {
+    match namespace="^niri-desktop-bar$"
+    geometry-corner-radius 14
+    shadow {
+        on
+        softness 18
+        spread 0
+        offset x=0 y=3
+        color "#0004"
+    }
+}
+layer-rule {
+    match namespace="^niri-desktop-dock$"
+    match namespace="^niri-desktop-(control|calendar|power|tray|capture|search|settings|guide|editor)$"
+    geometry-corner-radius 18
+    shadow {
+        on
+        softness 30
+        spread 2
+        offset x=0 y=8
+        color "#0006"
+    }
 }

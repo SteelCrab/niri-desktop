@@ -1132,8 +1132,6 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "234ca1c2cec4155055f68fa5fad1b5242c496ac8238d80a259bca382fb44a102"
 dependencies = [
  "bitflags 2.13.4",
  "bytemuck",
@@ -1791,14 +1789,18 @@ dependencies = [
  "dirs",
  "iced",
  "iced_layershell",
+ "iced_runtime",
  "image",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "tempfile",
+ "tiny-skia",
  "tokio",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "xkbcommon",
  "zbus",
 ]
 
@@ -2831,8 +2833,6 @@ dependencies = [
 [[package]]
 name = "softbuffer"
 version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
 dependencies = [
  "bytemuck",
  "fastrand",

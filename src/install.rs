@@ -61,30 +61,39 @@ fn quoted_executable(path: &Path) -> Result<String> {
     Ok(quoted.replace('\\', "\\\\"))
 }
 
+/// Application list entries: action, icon, and everything they can be found by.
+const LAUNCHERS: [(&str, &str, &str); 2] = [
+    (
+        "settings",
+        "preferences-system",
+        "Name=Settings
+Name[ko]=설정
+GenericName=Settings
+GenericName[ko]=설정, 화면, 배율, 해상도
+Comment=Display, windows, mouse, keyboard and default apps of the niri desktop
+Comment[ko]=화면, 창, 마우스, 키보드, 기본 앱
+Keywords=settings;preferences;display;scale;설정;환경설정;화면;배율;해상도;마우스;키보드;기본 앱;",
+    ),
+    (
+        "wallpaper",
+        "preferences-desktop-wallpaper",
+        "Name=Wallpaper and Theme
+Name[ko]=꾸미기
+GenericName=Wallpaper
+GenericName[ko]=배경화면, 바탕화면, 테마
+Comment=Choose a picture for the niri desktop and adjust it
+Comment[ko]=niri의 배경화면과 테마
+Keywords=theme;테마;wallpaper;background;desktop;배경;바탕화면;배경화면;",
+    ),
+];
+
 fn launchers(executable: &str) -> [(&'static str, String); 2] {
-    [
-        (
-            "settings",
-            "Settings",
-            "설정",
-            "preferences-system",
-            "환경설정;화면;배율;해상도;마우스;키보드;기본 앱;",
-        ),
-        (
-            "wallpaper",
-            "Wallpaper and Theme",
-            "꾸미기",
-            "preferences-desktop-wallpaper",
-            "테마;배경;바탕화면;배경화면;",
-        ),
-    ]
-    .map(|(action, name, korean, icon, keywords)| {
+    LAUNCHERS.map(|(action, icon, words)| {
         (
             action,
             format!(
-                "[Desktop Entry]\nType=Application\nName={name}\nName[ko]={korean}\n\
-             Keywords={action};{keywords}\nExec={executable} {action}\nIcon={icon}\n\
-             Categories=Settings;\nOnlyShowIn=niri;\n"
+                "[Desktop Entry]\nType=Application\n{words}\nExec={executable} {action}\n\
+                 Icon={icon}\nCategories=Settings;\nOnlyShowIn=niri;\n"
             ),
         )
     })
@@ -270,6 +279,25 @@ mod tests {
         assert!(home.install(true).is_err());
         assert!(home.install(false).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "// preserved");
+    }
+
+    #[test]
+    fn launchers_can_be_found_by_everyday_words() {
+        for ((_, entry), words) in launchers("x").iter().zip([
+            ["preferences", "display", "scale", "해상도", "기본 앱"],
+            ["theme", "background", "desktop", "바탕화면", "테마"],
+        ]) {
+            let keywords = entry
+                .lines()
+                .find_map(|l| l.strip_prefix("Keywords="))
+                .unwrap();
+            for word in words {
+                assert!(keywords.split(';').any(|k| k == word), "{word}");
+            }
+            for key in ["Comment[ko]=", "GenericName[ko]=", "Name[ko]=", "Icon="] {
+                assert_eq!(entry.lines().filter(|l| l.starts_with(key)).count(), 1);
+            }
+        }
     }
 
     #[test]

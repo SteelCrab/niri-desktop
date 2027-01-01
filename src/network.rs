@@ -1,7 +1,11 @@
 //! Read-only NetworkManager snapshots. Profile changes require an explicit
 //! action in the connection editor. Quick connect is owned by Control.
-use iced::widget::{button, column, container, pick_list, row, text};
-use iced::{Alignment, Element, Fill, Font, Task};
+use crate::{
+    settings::{quiet, ringed, tool},
+    ui::{self, g},
+};
+use iced::widget::{button, column, container, row, text};
+use iced::{Alignment::Center, Element, Fill, Padding, Task};
 use std::{
     fmt,
     process::{Command, Stdio},
@@ -12,8 +16,7 @@ use std::{
 pub enum Msg {
     Refresh,
     Loaded(Instant, Option<Box<Snapshot>>),
-    Select(Profile),
-    Edit(Kind),
+    Edit(Profile),
     Create(Kind),
     Confirm,
     Cancel,
@@ -53,15 +56,6 @@ impl fmt::Debug for Profile {
     }
 }
 
-impl fmt::Display for Profile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.active {
-            f.write_str("● ")?;
-        }
-        write!(f, "{}", self.name)
-    }
-}
-
 #[derive(Clone, Default)]
 struct Device {
     name: String,
@@ -95,13 +89,13 @@ impl Device {
 struct Group {
     devices: Vec<Device>,
     profiles: Vec<Profile>,
-    selected: Option<usize>,
 }
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
     wifi: Group,
     wired: Group,
+    /// Why Wi-Fi is off, or nothing.
     radio: &'static str,
 }
 
@@ -147,7 +141,6 @@ fn valid_uuid(uuid: &str) -> bool {
 fn parse(devices: &str, profiles: &str, radio: &str) -> Snapshot {
     let mut data = Snapshot {
         radio: match radio.trim() {
-            "enabled:enabled" => "켜짐",
             "enabled:disabled" => "꺼짐",
             v if v.starts_with("disabled:") => "하드웨어 차단",
             _ => "",
@@ -214,7 +207,6 @@ fn parse(devices: &str, profiles: &str, radio: &str) -> Snapshot {
     }
     for g in [&mut data.wired, &mut data.wifi] {
         g.profiles.sort_by_key(|p| !p.active);
-        g.selected = (!g.profiles.is_empty()).then_some(0);
     }
     data
 }
@@ -261,9 +253,25 @@ pub struct Network {
     problem: Option<&'static str>,
 }
 
+/// Counts what the keyboard can reach while the page is being built.
+struct Stops {
+    next: usize,
+    focus: Option<usize>,
+}
+impl Stops {
+    fn here(&mut self) -> bool {
+        self.next += 1;
+        self.focus == Some(self.next - 1)
+    }
+}
+
 impl Network {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.loading.is_some()
     }
 
     fn editor(&mut self, args: &[&str]) -> Task<Msg> {
@@ -300,33 +308,19 @@ impl Network {
                 self.loading = None;
                 self.data = data;
                 if self.data.is_none() {
-                    self.problem = Some("NetworkManager에서 연결 정보를 읽을 수 없습니다.");
-                }
-            }
-            Msg::Select(profile) => {
-                self.warning = None;
-                if let Some(data) = self.data.as_mut() {
-                    let group = match profile.kind {
-                        Kind::Wired => &mut data.wired,
-                        Kind::Wifi => &mut data.wifi,
-                    };
-                    group.selected = group.profiles.iter().position(|p| p.uuid == profile.uuid);
+                    self.problem = Some("네트워크 정보를 읽지 못했습니다");
                 }
             }
             Msg::Create(kind) if self.loading.is_none() => {
                 self.warning = None;
                 return self.editor(&["--create", "--type", kind.setting()]);
             }
-            Msg::Edit(kind) if self.loading.is_none() => {
-                if let Some(p) = self.data.as_ref().and_then(|data| {
-                    let g = data.group(kind);
-                    g.profiles.get(g.selected?).cloned()
-                }) {
-                    if p.active || p.kind == Kind::Wired {
-                        self.warning = Some(p);
-                    } else {
-                        return self.editor(&["--edit", &p.uuid]);
-                    }
+            // Saving a connection in use restarts it, and a wired one may carry this session.
+            Msg::Edit(p) if self.loading.is_none() => {
+                if p.active || p.kind == Kind::Wired {
+                    self.warning = Some(p);
+                } else {
+                    return self.editor(&["--edit", &p.uuid]);
                 }
             }
             Msg::Confirm => {
@@ -340,146 +334,199 @@ impl Network {
         Task::none()
     }
 
-    fn section<'a>(&'a self, data: &'a Snapshot, kind: Kind) -> Element<'a, Msg> {
-        let group = data.group(kind);
-        let (label, glyph) = match kind {
-            Kind::Wifi => ("와이파이", "󰖩"),
-            Kind::Wired => ("이더넷", "󰈀"),
-        };
-        let mut header = row![
-            text(glyph)
-                .font(Font::with_name("FiraCode Nerd Font Propo"))
-                .size(19),
-            text(label).size(17),
-        ]
-        .align_y(Alignment::Center)
-        .spacing(8);
-        if kind == Kind::Wifi {
-            header = header.push(text(data.radio).size(13).width(Fill)).push(
-                button(text("네트워크 선택").size(13))
-                    .padding([6, 10])
-                    .on_press_maybe((!group.devices.is_empty()).then_some(Msg::Wifi)),
-            );
-        }
-        let mut content = column![header].spacing(8).width(Fill);
-        if group.devices.is_empty() {
-            content = content.push(text(format!("{label} 장치를 찾을 수 없습니다.")).size(14));
-        }
-        for d in &group.devices {
-            let title = if d.connection.is_empty() {
-                format!("{} · {}", d.name, d.state())
-            } else {
-                format!("{} · {} · {}", d.name, d.state(), d.connection)
-            };
-            content = content.push(
-                text(title)
-                    .size(14)
-                    .width(Fill)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            );
-            if d.state != 100 && d.addresses.is_empty() {
-                continue;
+    /// What the keyboard can press, in the order `view` shows it.
+    pub fn stops(&self) -> Vec<Msg> {
+        let mut stops = vec![];
+        for kind in self.data.iter().flat_map(|_| [Kind::Wifi, Kind::Wired]) {
+            let group = self.data.as_ref().unwrap().group(kind);
+            if kind == Kind::Wifi && !group.devices.is_empty() {
+                stops.push(Msg::Wifi);
             }
-            for (caption, values) in [
-                ("IP 주소", &d.addresses),
-                ("게이트웨이", &d.gateways),
-                ("DNS", &d.dns),
-            ] {
-                let value = if values.is_empty() {
-                    "—".into()
-                } else {
-                    values.join("  ·  ")
-                };
-                content = content.push(row![
-                    text(caption).size(13).width(78),
-                    text(value)
-                        .size(13)
+            stops.push(Msg::Create(kind));
+            for profile in &group.profiles {
+                stops.push(Msg::Edit(profile.clone()));
+                if self.warning.as_ref() == Some(profile) {
+                    stops.extend([Msg::Cancel, Msg::Confirm]);
+                }
+            }
+        }
+        stops
+    }
+
+    fn section<'a>(
+        &'a self,
+        data: &'a Snapshot,
+        kind: Kind,
+        stops: &mut Stops,
+    ) -> Element<'a, Msg> {
+        let group = data.group(kind);
+        let label = match kind {
+            Kind::Wifi => "와이파이",
+            Kind::Wired => "유선",
+        };
+        let ready = self.loading.is_none();
+        let mut head = row![container(ui::heading(label)).width(Fill)].align_y(Center);
+        if kind == Kind::Wifi && !group.devices.is_empty() {
+            let focused = stops.here();
+            head = head.push(tool(g::WIFI, "주변 네트워크", Some(Msg::Wifi), focused));
+        }
+        let focused = stops.here();
+        head = head.push(tool(
+            g::ADD,
+            "연결 추가",
+            ready.then_some(Msg::Create(kind)),
+            focused,
+        ));
+
+        let mut rows: Vec<Element<_>> = vec![];
+        if group.devices.is_empty() {
+            rows.push(container(quiet("장치가 없습니다")).padding([2, 10]).into());
+        }
+        let off = match kind {
+            Kind::Wifi => data.radio,
+            Kind::Wired => "",
+        };
+        rows.extend(group.devices.iter().map(|d| device(d, kind, off)));
+        for profile in &group.profiles {
+            let pencil = ui::icon("\u{f0cb6}", 16.).style(ui::dim);
+            let current = profile
+                .active
+                .then(|| ui::icon(g::CHECK, 16.).width(24).style(ui::accent));
+            let focused = stops.here();
+            let line = button(
+                row![
+                    container(current).width(24),
+                    text(&profile.name)
+                        .size(14)
                         .width(Fill)
                         .wrapping(text::Wrapping::WordOrGlyph),
-                ]);
-            }
-        }
-        if self.warning.as_ref().is_some_and(|p| p.kind == kind) {
-            content = content
-                .push(
-                    text("연결 설정을 변경하고 저장하면 원격 접속이 끊길 수 있습니다.")
-                        .size(14)
-                        .style(text::danger),
-                )
-                .push(
+                    pencil
+                ]
+                .spacing(10)
+                .align_y(Center),
+            )
+            .width(Fill)
+            .padding([9, 10])
+            .style(ringed(ui::ghost, focused))
+            .on_press_maybe(ready.then(|| Msg::Edit(profile.clone())));
+            let mut item = column![line].spacing(8).width(Fill).padding(4);
+            if self.warning.as_ref() == Some(profile) {
+                let cancel = stops.here();
+                let confirm = stops.here();
+                item = item.push(
                     row![
-                        button(text("취소").size(14))
-                            .on_press(Msg::Cancel)
-                            .style(button::secondary),
-                        button(text("편집기 열기").size(14)).on_press(Msg::Confirm),
-                    ]
-                    .spacing(8),
-                );
-        } else {
-            let selected = group.selected.and_then(|i| group.profiles.get(i));
-            let mut actions = row![].align_y(Alignment::Center).spacing(8);
-            if selected.is_some() {
-                actions = actions
-                    .push(
-                        pick_list(group.profiles.as_slice(), selected, Msg::Select)
+                        ui::prose("저장하면 원격 접속이 끊길 수 있습니다")
+                            .size(13)
                             .width(Fill)
-                            .text_size(14)
-                            .padding(7),
-                    )
-                    .push(
-                        button(text("편집").size(14))
-                            .style(button::secondary)
-                            .padding([7, 10])
-                            .on_press(Msg::Edit(kind)),
-                    );
-            } else {
-                actions = actions.push(text("저장된 연결 없음").size(13).width(Fill));
+                            .style(ui::warn),
+                        ui::push("취소", Some(Msg::Cancel)).style(ringed(ui::ghost, cancel)),
+                        ui::push("그래도 편집", Some(Msg::Confirm))
+                            .style(ringed(ui::soft, confirm)),
+                    ]
+                    .spacing(6)
+                    .align_y(Center)
+                    .padding(Padding::from([0, 6]).bottom(6).left(44)),
+                );
             }
-            content = content.push(
-                actions.push(
-                    button(text("추가").size(14))
-                        .style(button::secondary)
-                        .padding([7, 10])
-                        .on_press(Msg::Create(kind)),
-                ),
+            rows.push(item.into());
+        }
+        if group.profiles.is_empty() {
+            rows.push(
+                container(quiet("저장된 연결이 없습니다"))
+                    .padding([0, 10])
+                    .into(),
             );
         }
-        container(content)
-            .padding(12)
-            .width(Fill)
-            .style(container::rounded_box)
+        column![container(head).padding([0, 4]), ui::group(rows)]
+            .spacing(3)
             .into()
     }
 
-    // The settings panel owns the scrollable around this column.
-    pub fn view(&self) -> Element<'_, Msg> {
-        let mut content = column![].width(Fill).spacing(10);
-        if self.loading.is_some() {
-            return text("네트워크 상태를 확인하고 있습니다…").size(15).into();
-        }
+    /// The settings panel owns the scrollable around this column.
+    pub fn view(&self, focus: Option<usize>) -> Element<'_, Msg> {
+        let mut content = column![].width(Fill).spacing(14);
         if let Some(problem) = self.problem {
-            content = content.push(text(problem).size(14).style(text::danger));
-        }
-        if let Some(data) = &self.data {
             content = content
-                .push(self.section(data, Kind::Wifi))
-                .push(self.section(data, Kind::Wired));
+                .push(container(ui::prose(problem).size(13.5).style(ui::bad)).padding([10, 4]));
         }
-        content
-            .push(
-                row![
-                    text("프로필을 선택해도 연결은 바뀌지 않습니다.")
-                        .size(13)
-                        .width(Fill),
-                    button(text("새로 고침").size(14))
-                        .style(button::secondary)
-                        .on_press(Msg::Refresh)
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .into()
+        match &self.data {
+            Some(data) => {
+                let mut stops = Stops { next: 0, focus };
+                for kind in [Kind::Wifi, Kind::Wired] {
+                    content = content.push(self.section(data, kind, &mut stops));
+                }
+                debug_assert_eq!(stops.next, self.stops().len());
+            }
+            None if self.busy() => content = content.push(quiet("네트워크를 확인하는 중…")),
+            None => {}
+        }
+        content.into()
     }
+}
+
+/// State and name in one row, then its addresses in quiet ones.
+fn device<'a>(d: &'a Device, kind: Kind, off: &'static str) -> Element<'a, Msg> {
+    let on = d.state == 100;
+    let glyph = match (kind, on) {
+        (Kind::Wifi, true) => g::WIFI,
+        (Kind::Wifi, false) => g::WIFI_OFF,
+        (Kind::Wired, _) => g::ETHERNET,
+    };
+    let glyph = ui::icon(glyph, 18.).width(24);
+    let (name, adapter) = match d.connection.as_str() {
+        "" => (&d.name, None),
+        _ => (
+            &d.connection,
+            Some(text(&d.name).size(12.5).style(ui::faint)),
+        ),
+    };
+    let state = if on || off.is_empty() { d.state() } else { off };
+    let mut body = column![
+        row![
+            if on {
+                glyph.style(ui::accent)
+            } else {
+                glyph.style(ui::faint)
+            },
+            row![
+                text(name)
+                    .size(14.5)
+                    .font(ui::MEDIUM)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .style(ui::strong),
+                adapter
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .width(Fill),
+            text(state).size(13).style(ui::dim)
+        ]
+        .spacing(10)
+        .align_y(Center)
+    ]
+    .spacing(6);
+    for (caption, values) in [
+        ("IP 주소", &d.addresses),
+        ("게이트웨이", &d.gateways),
+        ("DNS", &d.dns),
+    ] {
+        if values.is_empty() {
+            continue;
+        }
+        let values = column(values.iter().map(|value| {
+            text(value)
+                .size(13)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into()
+        }))
+        .spacing(2)
+        .width(Fill);
+        body = body.push(
+            row![text(caption).size(12.5).width(74).style(ui::dim), values]
+                .padding(Padding::ZERO.left(34)),
+        );
+    }
+    container(body).width(Fill).padding([15, 14]).into()
 }
 
 #[cfg(test)]
@@ -529,13 +576,35 @@ GENERAL.STATE:30 (disconnected)"
         assert!(data.wired.profiles[0].active);
         assert!(data.wifi.profiles.is_empty());
         assert!(data.wifi.devices[0].addresses.is_empty());
-        let other = data.wired.profiles[1].clone();
-        let _ = n.update(Msg::Edit(Kind::Wired));
-        assert!(n.warning.as_ref().is_some_and(|p| p.active));
-        let _ = n.update(Msg::Cancel);
-        let _ = n.update(Msg::Select(other));
-        assert!(n.warning.is_none());
-        assert_eq!(n.data.unwrap().wired.selected, Some(1));
+        let [active, other] = [0, 1].map(|i| data.wired.profiles[i].clone());
+        // Wired connections may carry the remote session, in use or not.
+        for profile in [active, other] {
+            let _ = n.update(Msg::Edit(profile.clone()));
+            assert!(n.warning.as_ref() == Some(&profile));
+            let _ = n.update(Msg::Cancel);
+            assert!(n.warning.is_none());
+        }
+    }
+
+    #[test]
+    fn the_keyboard_reaches_the_answers_right_after_their_connection() {
+        let mut n = sample();
+        let plain = n.stops();
+        assert!(matches!(
+            plain[..],
+            [
+                Msg::Wifi,
+                Msg::Create(Kind::Wifi),
+                Msg::Create(Kind::Wired),
+                Msg::Edit(_),
+                Msg::Edit(_)
+            ]
+        ));
+        let _ = n.update(plain[3].clone());
+        assert!(matches!(
+            n.stops()[3..6],
+            [Msg::Edit(_), Msg::Cancel, Msg::Confirm]
+        ));
     }
 
     #[test]
@@ -549,12 +618,13 @@ GENERAL.STATE:30 (disconnected)"
                 check(child);
             }
         }
-        let renderer = Renderer::new(Font::with_name("Noto Sans CJK KR"), 16.0.into());
+        let renderer = Renderer::new(ui::SANS, 15.0.into());
         let mut n = sample();
         for width in [470.0, 320.0] {
-            for m in [Msg::Cancel, Msg::Edit(Kind::Wired)] {
+            let profile = n.data.as_ref().unwrap().wired.profiles[0].clone();
+            for m in [Msg::Cancel, Msg::Edit(profile)] {
                 let _ = n.update(m);
-                let mut view = n.view();
+                let mut view = n.view(None);
                 let mut tree = Tree::new(view.as_widget());
                 let limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
                 let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
