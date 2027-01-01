@@ -1,4 +1,4 @@
-# niri_theme.py가 쓴다. 테마를 바꾸면 덮어쓴다
+# niri-desktop
 color=1d1e20
 font=Noto Sans CJK KR
 indicator-radius=70

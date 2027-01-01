@@ -119,6 +119,7 @@ input {
 // Find more information on the wiki:
 // https://niri-wm.github.io/niri/Configuration:-Layout
 layout {
+    background-color "transparent"
     // Set gaps around windows in logical pixels.
     gaps 16
 
@@ -277,11 +278,8 @@ layout {
 // which may be more convenient to use.
 // See the binds section below for more spawn examples.
 
-// This line starts waybar, a commonly used bar for Wayland compositors.
-spawn-sh-at-startup r#"until waybar; do [ -S "$NIRI_SOCKET" ] || exit; sleep 1; done"#
-
-// 데스크톱 껍데기: 배경화면, 화면 아래의 독과 검색창(⌘D), 제어센터(⌘⇧C)를 한 프로그램으로 띄운다. 죽으면 다시 띄운다
-spawn-sh-at-startup "until \"$HOME/.config/niri/shell/niri-shell\"; do sleep 1; done"
+// 상단 바, 독, 배경과 설정을 하나의 Rust 프로세스로 실행합니다.
+spawn-sh-at-startup r#"until "$HOME/.local/bin/niri-desktop" run; do [ -S "$NIRI_SOCKET" ] || exit; sleep 1; done"#
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"
@@ -363,13 +361,6 @@ window-rule {
     clip-to-geometry true
 }
 
-// 배경화면 편집 창은 다른 창을 밀어내지 않고 위에 뜬다
-window-rule {
-    match app-id="^niri-wallpaper$"
-    match app-id="^niri-settings$"
-    open-floating true
-}
-
 binds {
     // Keys consist of modifiers separated by + signs, followed by an XKB key name
     // in the end. To find an XKB name for a particular key, you may use a program
@@ -389,8 +380,8 @@ binds {
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
     Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
-    Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색" { spawn-sh "exec \"$HOME/.config/niri/search/niri-search\""; }
-    Mod+Shift+C repeat=false hotkey-overlay-title="제어센터" { spawn-sh "exec \"$HOME/.config/niri/control/niri-control\""; }
+    Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" search"#; }
+    Mod+Shift+C repeat=false hotkey-overlay-title="제어센터" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" control"#; }
     Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
@@ -735,3 +726,9 @@ include "theme/colors.kdl"
 include optional=true "settings.kdl"
 
 include "pip.kdl"
+
+// 전체 창 보기에서도 같은 배경화면을 사용합니다.
+layer-rule {
+    match namespace="^niri-desktop-wallpaper$"
+    place-within-backdrop true
+}

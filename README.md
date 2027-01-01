@@ -1,125 +1,121 @@
 # niri-desktop
 
-A Korean-language desktop shell for [niri](https://github.com/YaLTeR/niri).
-One GTK process draws the wallpaper, dock, launcher and control center.
-Waybar shows workspaces and system status. The settings and wallpaper editors
-run on demand. The desktop runs without GNOME Shell.
+A Korean-language desktop shell for [niri](https://github.com/YaLTeR/niri)
+on Linux. A single Rust application draws the top bar, dock, wallpaper,
+launcher, settings and control center using [iced](https://iced.rs/) and
+Wayland layer surfaces. Install the niri compositor separately.
 
-[한국어 사용법](docs/ko.md) · [Remote desktop](rdp/README.md)
+[한국어 사용법](docs/ko.md) · [Keyboard shortcuts](#shortcuts)
 
-![Window settings and control center in the Korean niri desktop](docs/desktop.png)
+![Window layout and dock size controls](docs/desktop.png)
 
-*Captured in an isolated niri session with hardware and tray modules hidden.*
-
-## Components
-
-| Component | Implementation |
-| --- | --- |
-| Wayland compositor | [niri](https://github.com/YaLTeR/niri), Rust, installed separately |
-| Dock, launcher, control center, wallpaper and settings | Python 3, PyGObject, GTK 3 and Cairo |
-| Top bar and workspace icons | Waybar (C++) with a Python event listener |
-| Optional remote desktop | C with FreeRDP 3, Wayland and PAM |
-
-## What you can do
-
-- Search apps, shortcuts and commands together. Typing `ekerl` finds `닫기` even
-  if the keyboard is in English mode. Commands open in Ghostty for review.
-- Pin apps with **+** on the dock. Drag icons to reorder them. Adjust dock size
-  from 70% to 160% under **설정 → 창 → 독 크기**.
-- See the apps on each numbered workspace. Multiple windows of the same app
-  share one icon.
-- Use the browser's native picture-in-picture control to keep a playing
-  video in a floating window when switching workspaces. The shell recognizes
-  English and Korean PiP titles in Chrome, Chromium and Firefox.
-- Control audio, media, Wi-Fi, Bluetooth, brightness and notifications.
-- Right-click the wallpaper to choose a picture, adjust the crop or switch
-  between six palettes, each with light and dark variants.
-- Open **설정** to change display scaling, window layout, pointer and keyboard
-  behavior, and the default apps for common file types. Under **화면 → 색상 모드**
-  choose light, dark or the system default. Apps with an explicit theme
-  preference may keep their own colors.
+*Screenshots use an isolated session with synthetic notifications and network data.*
 
 ## Try it
 
-The reference setup uses Ubuntu 26.04, niri 26.12, Waybar 0.15 and Python 3
-with GTK 3. Start with a separate Linux account if you already have a desktop
-configuration. The installer refuses to replace existing files.
+Use a current stable Rust toolchain with Cargo, a C linker, `pkg-config` and
+the Wayland and xkbcommon development libraries. The desktop expects a niri
+session with D-Bus, `gio`, `gsettings`, Mako and swaylock. Install Noto Sans
+CJK KR for Korean text and FiraCode Nerd Font Propo for status icons.
 
-1. Install niri, Waybar, Ghostty, Zsh, Python 3, PyGObject, GTK 3, GTK Layer
-   Shell, Pycairo, Pillow, Mako and swaylock. Install Noto Sans CJK KR and
-   FiraCode Nerd Font Propo for Korean and the status icons.
-2. Clone the repository and run the installer as your desktop user.
+Run these commands as the desktop user. Check the dry run before installing.
+The installer refuses to overwrite existing targets, so a separate Linux
+account is useful for trying the shell alongside a customized niri setup.
 
 ```sh
 git clone https://github.com/SteelCrab/niri-desktop.git
 cd niri-desktop
-./install.py --dry-run
-./install.py
+cargo build --release --locked
+target/release/niri-desktop --dry-run
+target/release/niri-desktop --install
 niri validate -c ~/.config/niri/config.kdl
 ```
 
-3. Save your work, log out and choose **Niri** at the login screen.
+The installer copies the executable to `~/.local/bin/niri-desktop`, places
+niri, Mako and swaylock files under `~/.config`, and adds **설정** and
+**꾸미기** to `~/.local/share/applications`. It leaves package installation
+to your distribution. Save your work, log out and select **Niri** at login.
 
-The installer copies the four directories in [config](config/) to
-`~/.config` and adds two launchers in `~/.local/share/applications`. It
-doesn't install packages, start services or open a network port.
+## Using the desktop
 
-The dock uses the `org.gnome.shell` favorites schema from
-`gnome-shell-common`. Changing pinned apps also changes GNOME favorites
-for that account. Theme changes update the included Mako and swaylock
-configuration and may update the desktop's GTK theme.
+- **Search and pin apps.** Press **Super + D** to find apps, shortcuts and
+  commands. Commands open in Ghostty for review before you press Enter.
+  Use **+** on the dock to pin apps and drag icons to reorder them.
+- **Switch workspaces.** Click a workspace number in the top bar. Its icons
+  show open apps. Browser picture-in-picture windows with recognized English
+  or Korean titles follow workspace changes.
+- **Adjust the layout.** Panels scale with the available logical screen size.
+  Narrow screens show a shorter clock and hide the tray. Open **설정 → 화면**
+  for display scaling or **설정 → 창 → 독 크기** to size the dock independently
+  from 70% to 160%.
+- **Customize the background.** Right-click the wallpaper to choose a picture,
+  adjust zoom, brightness and blur, or select one of six palettes. Tap **Super**
+  to open the overview with the same wallpaper. Choose light, dark or system
+  default under **설정 → 화면 → 색상 모드**.
 
-### Integrations
+### Calendar and notifications
 
-| Feature | Components |
+Click the clock in the center of the top bar to open the month view and mark
+visible notifications as read. Use the arrows to change months and **오늘**
+to return to the current month. **방해 금지** toggles Do Not Disturb.
+**모두 지우기** clears the panel and dismisses active Mako notifications.
+
+![Calendar with example notifications](docs/calendar.png)
+
+### Connections and devices
+
+Press **Super + Shift + C** for Wi-Fi, Bluetooth, audio, media and brightness.
+Open **설정 → 네트워크** for Wi-Fi and Ethernet status, IP addresses, gateways
+and DNS. When a Wi-Fi adapter is available, **네트워크 선택** opens the
+Wi-Fi picker. Selecting a saved profile leaves the connection unchanged.
+**편집** and **추가** open NetworkManager's editor. Saving an active profile
+may interrupt a remote session.
+
+![Wi-Fi and Ethernet settings with example connections](docs/network.png)
+
+### Desktop integrations
+
+| Feature | Tools and services |
 | --- | --- |
-| GTK on Ubuntu | `python3-gi`, `python3-gi-cairo`, `python3-cairo`, `python3-pil`, `gir1.2-gtk-3.0`, `gir1.2-gtklayershell-0.1` |
-| Korean input | IBus, ibus-hangul |
-| Sound and media | PipeWire, WirePlumber, pactl, playerctl |
-| Devices | NetworkManager, nm-connection-editor, BlueZ, brightnessctl, power-profiles-daemon |
-| Session | systemd user services, D-Bus, MATE polkit agent, xwayland-satellite and desktop portals |
+| Dock favorites | The `org.gnome.shell` schema, provided by `gnome-shell-common` on Ubuntu. Pins are shared with GNOME for this account. |
+| App defaults and wallpaper picker | `xdg-mime` and Zenity |
+| Terminal and Korean input | Ghostty, IBus and `ibus-hangul` |
+| Sound and media | PipeWire, WirePlumber, `pactl` and `playerctl` |
+| Devices | `nmcli`, `nm-connection-editor`, `bluetoothctl`, `brightnessctl` and `powerprofilesctl` |
+| Session | MATE polkit agent, desktop portals and `xwayland-satellite` for X11 apps |
 
-## Optional remote desktop
+## Remote desktop
 
-The [RDP server](rdp/) can start a standalone niri session on a physical
-seat. It uses FreeRDP 3 and the Linux account's PAM login. Review the
-[display profile](config/niri/native.kdl) and [server setup](rdp/README.md)
-before enabling it. The server has a separate build and installation step.
+The optional RDP server and the previous shell are available on
+the [legacy branch](https://github.com/SteelCrab/niri-desktop/tree/legacy/rdp).
+Installing the main branch does not set up a remote login service.
 
 ## Checks
 
-Run as an ordinary user with the desktop dependencies installed.
-
 ```sh
-/usr/bin/python3 -B -m unittest discover -s tests -v
+cargo test --locked
 niri validate -c config/niri/config.kdl
 niri validate -c config/niri/native.kdl
 ```
-
-Tests use temporary home directories. They cover the installer, launcher,
-generated settings, color modes, workspace icons, PiP and animated previews. See the [server checks](rdp/README.md#build-and-test)
-for the optional component.
 
 ## Attribution
 
 [config.kdl](config/niri/config.kdl) adapts niri's default configuration,
 copyright 2024 YaLTeR, under [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt).
-The [Wayland protocol definitions](rdp/proto/) include their respective notices.
 
 ## Shortcuts
 
-Click the **keyboard icon** in the bottom dock or **단축키 안내** at the bottom
-of Settings (**설정**). Hover over a shortcut to preview its action in a
-miniature animation. The preview leaves your desktop untouched.
-**Super + Shift + /** opens niri's built-in shortcut overlay.
+Click the **keyboard icon** on the dock or **단축키 안내** in Settings
+(**설정**). Hover over any of the 24 shortcuts to preview its action without
+running it. **Super + Shift + /** opens niri's built-in shortcut overlay.
 
-![Hovering over the control center shortcut](docs/hotkeys.png)
+![Shortcut guide previewing Super + T to open a terminal](docs/hotkeys.png)
 
 ### Everyday actions
 
 On a Mac, use Command for Super and Option for Alt. If the client intercepts
-a shortcut, try the last column. These alternatives are available only in the
-[native RDP profile](config/niri/native.kdl).
+a shortcut, the last column lists fallback keys defined in
+[config/niri/native.kdl](config/niri/native.kdl).
 
 | Keys | Action | RDP alternative |
 | --- | --- | --- |

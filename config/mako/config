@@ -1,5 +1,5 @@
 # 알림의 모양과 동작. 상단 바, 하단 검색창과 한 벌이다.
-# 사라진 알림은 상단 바의 제어센터에서 다시 볼 수 있다.
+# 사라진 알림은 상단 가운데 달력에서 다시 볼 수 있다.
 include=~/.config/niri/theme/mako
 font=Noto Sans CJK KR 11
 border-size=2
@@ -13,7 +13,7 @@ max-history=30
 [urgency=critical]
 default-timeout=0
 
-# 제어센터의 방해금지. 급한 알림은 그래도 보인다
+# 달력의 방해 금지. 급한 알림은 그래도 보인다
 [mode=do-not-disturb]
 invisible=1
 [mode=do-not-disturb urgency=critical]

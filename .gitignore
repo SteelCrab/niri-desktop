@@ -1,5 +1,4 @@
-__pycache__/
-*.py[cod]
+/target/
 *.new
 *.local
 *.log
@@ -10,8 +9,8 @@ __pycache__/
 *.p12
 *.crt
 *.rdp
-.zcompdump*
 /config/niri/settings.json*
 /config/niri/settings.kdl
+/config/niri/palette.json
+/config/niri/notification-state.json
 /config/niri/wallpaper/settings.json*
-/preview.png

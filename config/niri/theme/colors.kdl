@@ -1,4 +1,4 @@
-// niri_theme.py가 쓴다. 테마를 바꾸면 덮어쓴다
+// niri-desktop
 layout {
     focus-ring {
         active-color "#e4e0d6"

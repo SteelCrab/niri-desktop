@@ -23,8 +23,8 @@ binds {
     }
     Print hotkey-overlay-title="화면 캡처" { screenshot; }
     Mod+T hotkey-overlay-title="터미널 열기  [ ⌘T, 예비 ⌃⌥T ]" { spawn "ghostty"; }
-    Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색  [ ⌘D, 예비 ⌃⌥D ]" { spawn-sh "exec \"$HOME/.config/niri/search/niri-search\""; }
-    Mod+Shift+C repeat=false hotkey-overlay-title="제어센터  [ ⌘⇧C ]" { spawn-sh "exec \"$HOME/.config/niri/control/niri-control\""; }
+    Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색  [ ⌘D, 예비 ⌃⌥D ]" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" search"#; }
+    Mod+Shift+C repeat=false hotkey-overlay-title="제어센터  [ ⌘⇧C ]" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" control"#; }
     Super+Alt+L hotkey-overlay-title="화면 잠금  [ ⌘⌥L ]" { spawn "swaylock"; }
     Mod+Shift+E hotkey-overlay-title="로그아웃  [ ⌘⇧E, 예비 ⌃⌥Q ]" { quit; }
 }

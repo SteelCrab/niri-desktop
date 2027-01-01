@@ -21,7 +21,7 @@ debug {
 // ⌘/윈도우 키를 맥이나 접속 앱이 가로챌 때 쓰는 예비 단축키
 binds {
     Ctrl+Alt+T hotkey-overlay-title="터미널 열기 (예비)  [ ⌃⌥T ]" { spawn "ghostty"; }
-    Ctrl+Alt+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색 (예비)  [ ⌃⌥D ]" { spawn-sh "exec \"$HOME/.config/niri/search/niri-search\""; }
+    Ctrl+Alt+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색 (예비)  [ ⌃⌥D ]" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" search"#; }
     Ctrl+Alt+W hotkey-overlay-title="창 닫기 (예비)  [ ⌃⌥W ]" { close-window; }
     Ctrl+Alt+F repeat=false hotkey-overlay-title="전체 화면 (예비)  [ ⌃⌥F ]" { fullscreen-window; }
     Ctrl+Alt+K hotkey-overlay-title="단축키 안내 (예비)  [ ⌃⌥K ]" { show-hotkey-overlay; }
