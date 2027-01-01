@@ -1,5 +1,6 @@
 /* The RDP server: who may come in, and what the connected client sees. */
 #include "niri-rdp.h"
+#include "video.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
@@ -9,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -40,6 +43,7 @@ BOOL put(Sub *s, const uint8_t *data, uint32_t format, uint32_t stride, RECTANGL
 	BOOL ok = freerdp_image_copy_no_overlap(f->data, f->format, f->scanline, r.left, r.top, r.right - r.left, r.bottom - r.top,
 		data, format, stride, r.left, r.top, NULL, flip ? FREERDP_FLIP_VERTICAL : FREERDP_FLIP_NONE);
 	ok = ok && region16_union_rect(&f->invalidRegion, &f->invalidRegion, &r);
+	pictures_changed(f, &r);
 	LeaveCriticalSection(&f->lock);
 	return ok;
 }
@@ -142,17 +146,62 @@ static int password_ok(const char *password, const char *from)
 	if (h) pam_end(h, e);
 	return e == PAM_SUCCESS;
 }
-/* The scale chosen in the settings app (settings/niri-settings), or what the client asked for. */
+/* ---- small files shared with the settings app (settings/niri-settings) --------- */
+static void shared(char path[512], const char *name) { snprintf(path, 512, "%s/.local/state/niri-settings/%s", getenv("HOME") ? getenv("HOME") : "", name); }
+void read_shared(const char *name, char text[16])
+{
+	char path[512];
+	size_t n = 0;
+	shared(path, name);
+	FILE *f = fopen(path, "re");
+	if (f) { n = fread(text, 1, 15, f); fclose(f); }
+	if (n && text[n - 1] == '\n') n--;
+	text[n] = 0;
+}
+/* The chosen scale, or what the client asked for. */
 static uint32_t scale_for(uint32_t asked)
 {
-	char path[512], text[16] = "";
-	snprintf(path, sizeof path, "%s/.local/state/niri-settings/remote-scale", getenv("HOME") ? getenv("HOME") : "");
-	FILE *f = fopen(path, "re");
-	if (f) { if (!fgets(text, sizeof text, f)) *text = 0; fclose(f); }
+	char text[16];
+	read_shared("remote-scale", text);
 	long chosen = strtol(text, NULL, 10);
-	if (chosen >= 100 && chosen <= 300) return chosen;
+	if (chosen >= 50 && chosen <= 300) return chosen;
 	return asked < 100 || asked > 300 ? 100 : asked;
 }
+/* Puts the chosen size in place of the client's own, if there is a proper one. */
+static void size_for(uint32_t *w, uint32_t *h)
+{
+	char text[16], proper[32];
+	unsigned a, b;
+	read_shared("remote-size", text);
+	if (sscanf(text, "%4ux%4u", &a, &b) != 2 || a < 640 || a > 3840 || b < 480 || b > 2400) return;
+	snprintf(proper, sizeof proper, "%ux%u", a, b);
+	if (!strcmp(text, proper)) { *w = a; *h = b; }
+}
+void write_shared(const char *name, const char *text)
+{
+	char path[512], new[516];
+	shared(path, name); snprintf(new, sizeof new, "%s.new", path);
+	for (char *p = path; (p = strchr(p + 1, '/'));) { *p = 0; mkdir(path, 0700); *p = '/'; }
+	FILE *f = fopen(new, "we"); /* mode 0600, see umask() in main */
+	int ok = f && fputs(text, f) >= 0;
+	if (f && fclose(f)) ok = 0;
+	if (!ok || rename(new, path)) LOG("could not write %s: %s", path, strerror(errno));
+}
+/* The settings app offers this size as "fit to the Mac window". */
+static void note_client_size(uint32_t w, uint32_t h)
+{
+	char text[32];
+	snprintf(text, sizeof text, "%ux%u", w, h);
+	write_shared("client-size", text);
+}
+/* A size that does not work would lock the user out at every login. So it must not be used again. */
+static void drop_chosen_size(const char *why)
+{
+	char path[512], failed[512];
+	shared(path, "remote-size"); shared(failed, "remote-size.failed");
+	if (!rename(path, failed)) LOG("%s with the chosen size: back to the client's own from now on", why);
+}
+
 static int on_login(rdpShadowSubsystem *sub, rdpShadowClient *c, const char *user, const char *domain, const char *password)
 {
 	/* one guess at a time from each address: somebody who guesses wrong only holds up himself */
@@ -178,10 +227,12 @@ static int on_login(rdpShadowSubsystem *sub, rdpShadowClient *c, const char *use
 	pthread_mutex_lock(&s->who);
 	rdpShadowClient *old = s->holder;
 	int old_sock = s->sock;
-	s->holder = c; s->clip = NULL; s->sock = sock;
-	s->want_w = w < 640 ? 640 : w > 3840 ? 3840 : w;
-	s->want_h = h < 480 ? 480 : h > 2400 ? 2400 : h;
+	s->holder = c; s->sent_away = NULL; s->clip = NULL; s->sock = sock;
+	s->want_w = s->own_w = w < 640 ? 640 : w > 3840 ? 3840 : w;
+	s->want_h = s->own_h = h < 480 ? 480 : h > 2400 ? 2400 : h;
+	size_for(&s->want_w, &s->want_h);
 	s->want_scale = scale_for(z);
+	s->trial = 0;
 	strcpy(s->password, password);
 	s->entered = 1;
 	pthread_mutex_unlock(&s->who);
@@ -200,15 +251,29 @@ static BOOL on_capabilities(rdpShadowSubsystem *sub, rdpShadowClient *c)
 	/* Do not offer "send me finished characters": the Mac app would hide Shift, and with it Shift+Space */
 	return freerdp_settings_set_bool(c->context.settings, FreeRDP_UnicodeInput, FALSE);
 }
-static BOOL on_connect(rdpShadowSubsystem *sub, rdpShadowClient *c) { clip_client_start((Sub *)sub, c); return TRUE; }
+static BOOL on_connect(rdpShadowSubsystem *sub, rdpShadowClient *c) { clip_client_start((Sub *)sub, c); pictures_start((Sub *)sub, c); return TRUE; }
+/* No sign of life for seconds: the network is gone. The client does not leave because of what it was shown.
+ * Unsent bytes say nothing: a client that the picture has frozen leaves them too. */
+static int lost(int sock)
+{
+	struct tcp_info i;
+	socklen_t n = sizeof i;
+	return sock >= 0 && !getsockopt(sock, IPPROTO_TCP, TCP_INFO, &i, &n) && i.tcpi_last_ack_recv > 7000;
+}
 static void on_disconnect(rdpShadowSubsystem *sub, rdpShadowClient *c)
 {
 	Sub *s = (Sub *)sub;
 	clip_client_stop(s, c);
 	pthread_mutex_lock(&s->who);
-	int was = s->holder == c;
-	if (was) { s->holder = NULL; s->left = 1; s->entered = 0; explicit_bzero(s->password, sizeof s->password); if (s->sock >= 0) close(s->sock); s->sock = -1; }
+	int was = s->holder == c, by_itself = was && !s->stop && s->sent_away != c && !lost(s->sock), failed = was && s->trial && !s->stop && (int32_t)(ms() - s->trial) < 10000;
+	if (was) { s->holder = NULL; s->left = 1; s->trial = 0; s->entered = 0; explicit_bzero(s->password, sizeof s->password); if (s->sock >= 0) close(s->sock); s->sock = -1; }
 	pthread_mutex_unlock(&s->who);
+	const int h264 = pictures_stop(c, by_itself);
+	/* one suspect at a time: H.264 first, and the size when it fails once more without that. But H.264 stays when the client
+	 * is not back at once, so after three times in a row it is the size in any case: there must be an end */
+	static int spared;
+	if (failed && (!h264 || ++spared > 2)) { spared = 0; drop_chosen_size("the client did not stay"); }
+	else if (was && !failed) spared = 0;
 	if (was) { release_all(s); poke(s); }
 	LOG("client left");
 }
@@ -219,6 +284,8 @@ static void kick_holder(Sub *s, uint32_t why)
 {
 	pthread_mutex_lock(&s->who);
 	rdpShadowClient *c = s->holder;
+	s->trial = 0; /* it does not leave because of the size */
+	s->sent_away = c;
 	int sock = s->sock >= 0 ? fcntl(s->sock, F_DUPFD_CLOEXEC, 3) : -1;
 	pthread_mutex_unlock(&s->who);
 	kick(s, c, sock, why);
@@ -231,10 +298,22 @@ static void to(Sub *s, enum phase p, int seconds)
 	notice(s, p);
 }
 
+/* 1 when niri has taken this size, 0 when it keeps another one, -1 when it is gone. */
+static int niri_size(Sub *s, uint32_t w, uint32_t h, const char *scale)
+{
+	char mode[64];
+	snprintf(mode, sizeof mode, "%ux%u@60.015", w, h);
+	if ((uint32_t)s->mode_w != w || (uint32_t)s->mode_h != h) RUN(4, "niri", "msg", "output", s->output_id, "custom-mode", mode);
+	RUN(4, "niri", "msg", "output", s->output_id, "scale", scale);
+	for (uint32_t end = ms() + 2000; ((uint32_t)s->mode_w != w || (uint32_t)s->mode_h != h) && (int32_t)(end - ms()) > 0;) if (desktop_pump(s, 50) < 0) return -1;
+	if ((uint32_t)s->mode_w == w && (uint32_t)s->mode_h == h) return 1;
+	LOG("niri keeps %dx%d", s->mode_w, s->mode_h);
+	return 0;
+}
 /* Shows the running niri to the client that just came in. */
 static void resume(Sub *s)
 {
-	char mode[64], scale[16];
+	char scale[16];
 	int vt = current_vt();
 	uint32_t w = s->want_w, h = s->want_h, t[6] = { ms() };
 	if (vt != (int)desktop_vt) { if (vt) s->old_vt = vt; switch_vt(desktop_vt); }
@@ -247,18 +326,21 @@ static void resume(Sub *s)
 	unlock_screen();
 	t[4] = ms();
 	s->locked = s->was_locked = s->heal = 0;
-	snprintf(mode, sizeof mode, "%ux%u@60.015", w, h);
 	snprintf(scale, sizeof scale, "%.2f", s->want_scale / 100.0);
 	setenv("NIRI_SOCKET", s->niri_socket, 1);
-	if ((uint32_t)s->mode_w != w || (uint32_t)s->mode_h != h) RUN(4, "niri", "msg", "output", s->output_id, "custom-mode", mode);
-	RUN(4, "niri", "msg", "output", s->output_id, "scale", scale);
-	for (uint32_t end = ms() + 2000; ((uint32_t)s->mode_w != w || (uint32_t)s->mode_h != h) && (int32_t)(end - ms()) > 0;) if (desktop_pump(s, 50) < 0) return; /* the main loop notices too */
-	if ((uint32_t)s->mode_w != w || (uint32_t)s->mode_h != h) LOG("niri keeps %dx%d", s->mode_w, s->mode_h);
+	int done = niri_size(s, w, h, scale);
+	pthread_mutex_lock(&s->who);
+	int own = !done && s->holder && !s->entered && (w != s->own_w || h != s->own_h); /* the chosen size is not possible here: take the client's */
+	if (own) { w = s->want_w = s->own_w; h = s->want_h = s->own_h; } /* the trial goes on: the client was told the chosen size, and must now change once more */
+	pthread_mutex_unlock(&s->who);
+	if (own) done = niri_size(s, w, h, scale);
+	if (done < 0) return; /* the main loop notices too */
 	t[5] = ms();
 	sound_start(s);
 	LOG("desktop back in %u ms (tty %u, light %u, lock %u, unlock %u, size %u, sound %u)", ms() - t[0], t[1] - t[0], t[2] - t[1], t[3] - t[2], t[4] - t[3], t[5] - t[4], ms() - t[5]);
 	desktop_drop_frame(s);
 	s->last_frame = ms() - 1000; s->blank_since = s->tick = ms(); s->vt_back = 0;
+	pthread_mutex_lock(&s->who); if (s->trial) s->trial = ms() | 1; pthread_mutex_unlock(&s->who);
 	s->phase = RUNNING;
 }
 /* Nobody is connected: lock niri and give the laptop its login screen back. Programs keep running. */
@@ -318,18 +400,30 @@ static void open_desktop(Sub *s)
 static void entered(Sub *s)
 {
 	pthread_mutex_lock(&s->who);
-	uint32_t w = s->want_w, h = s->want_h;
+	uint32_t w = s->want_w, h = s->want_h, own_w = s->own_w, own_h = s->own_h;
 	pthread_mutex_unlock(&s->who);
+	note_client_size(own_w, own_h);
 	if (s->display && desktop_pump(s, 0) < 0) { desktop_disconnect(s); s->phase = IDLE; }
 	desktop_drop_frame(s);
 	set_size(s, w, h);
 	notice(s, s->phase == STARTING || s->phase == STOPPING_GNOME ? s->phase : IDLE); /* an old question would have dead buttons */
 	pthread_mutex_lock(&s->who);
 	s->entered = 0;
+	/* from here on: a client that cannot cope may be gone before niri is shown */
+	if (s->holder && (s->want_w != s->own_w || s->want_h != s->own_h)) s->trial = ms() | 1;
 	pthread_cond_broadcast(&s->settled);
 	pthread_mutex_unlock(&s->who);
 	if (s->phase == STARTING || s->phase == STOPPING_GNOME) return; /* already on its way */
 	open_desktop(s);
+}
+/* niri ended or shows nothing while the chosen size is new: then "open again" must not bring the same thing once more. */
+static void give_up_chosen_size(Sub *s)
+{
+	pthread_mutex_lock(&s->who);
+	int failed = s->trial != 0;
+	if (failed) { s->want_w = s->own_w; s->want_h = s->own_h; s->trial = 0; }
+	pthread_mutex_unlock(&s->who);
+	if (failed) drop_chosen_size("niri did not work");
 }
 /* niri ended. After "log out" the client goes too; after a crash it gets a button to try again. */
 static void gone(Sub *s)
@@ -345,7 +439,7 @@ static void gone(Sub *s)
 	usleep(300000);
 	RUN_OUT(4, how, "systemctl", "--user", "show", "-p", "Result", "--value", "niri-compositor.service");
 	if (!strncmp(how, "success", 7)) { notice(s, IDLE); kick_holder(s, ERRINFO_LOGOFF_BY_USER); }
-	else { LOG("niri ended with: %s", how); to(s, CRASHED, 0); }
+	else { LOG("niri ended with: %s", how); give_up_chosen_size(s); to(s, CRASHED, 0); }
 }
 static void every_second(Sub *s)
 {
@@ -363,7 +457,7 @@ static void every_second(Sub *s)
 	int closed = lid_closed();
 	if (s->lid_closed && closed == 0) { LOG("the lid was opened"); suspend(s); kick_holder(s, ERRINFO_RPC_INITIATED_DISCONNECT); return; }
 	if (closed >= 0) s->lid_closed = closed;
-	if (s->phase == RUNNING && !s->have_full && ms() - s->blank_since > 12000) { LOG("niri does not answer"); to(s, HUNG, 0); }
+	if (s->phase == RUNNING && !s->have_full && ms() - s->blank_since > 12000) { LOG("niri does not answer"); give_up_chosen_size(s); to(s, HUNG, 0); }
 }
 static void *loop(void *arg)
 {
@@ -375,6 +469,15 @@ static void *loop(void *arg)
 		while (MessageQueue_Peek(s->common.MsgPipe->In, &m, TRUE)) {
 			if (m.id == SHADOW_MSG_IN_REFRESH_REQUEST_ID) refresh = 1;
 			if (m.Free) m.Free(&m);
+		}
+		uint32_t asked = s->asked;
+		if (asked && (int32_t)(ms() - asked) > 6000) { /* it may see nothing at all: make() decides with the next picture, so there must be one */
+			rdpShadowSurface *f = s->common.server->surface;
+			const RECTANGLE_16 any = { 0, 0, 16, 16 };
+			s->asked = 0; refresh = 1;
+			EnterCriticalSection(&f->lock);
+			if (!region16_union_rect(&f->invalidRegion, &f->invalidRegion, &any)) LOG("no memory");
+			LeaveCriticalSection(&f->lock);
 		}
 		if (refresh || s->again) show(s);
 		if (refresh) cursor_send(s);
@@ -446,7 +549,7 @@ static void *loop(void *arg)
 		case RUNNING:
 			desktop_capture(s);
 			cursor_tick(s);
-			if (now - s->tick > 1000) { s->tick = now; every_second(s); pthread_mutex_lock(&s->who); explicit_bzero(s->password, sizeof s->password); pthread_mutex_unlock(&s->who); }
+			if (now - s->tick > 1000) { s->tick = now; every_second(s); pthread_mutex_lock(&s->who); explicit_bzero(s->password, sizeof s->password); if (s->trial && !s->have_full) s->trial = now | 1; /* no picture yet */ else if ((int32_t)(now - s->trial) > 10000) s->trial = 0; pthread_mutex_unlock(&s->who); }
 			break;
 		}
 		if (s->display) clip_pump(s);
@@ -557,5 +660,6 @@ int main(int argc, char **argv)
 	LOG("stopping");
 	alarm(15); /* never hang on the way out */
 	shadow_server_stop(server); shadow_server_uninit(server); shadow_server_free(server);
+	if (video_wait(3)) _exit(0); /* the driver would wait for the card for ever */
 	return 0;
 }

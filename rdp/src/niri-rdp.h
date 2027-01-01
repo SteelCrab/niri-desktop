@@ -32,6 +32,9 @@ typedef struct {
 	CliprdrServerContext *clip; /* the holder's, once its clipboard is up */
 	int entered, left;         /* messages to the main loop */
 	uint32_t want_w, want_h, want_scale;
+	uint32_t own_w, own_h;     /* what the client itself asked for; "want" may be the size chosen in the settings app */
+	rdpShadowClient *sent_away; /* we end this one's connection */
+	uint32_t trial;            /* since when it has to cope with that other size. 0: no such size, or it copes */
 	char password[512];        /* kept only until the desktop is up, for the key ring */
 
 	/* main loop */
@@ -100,6 +103,9 @@ typedef struct {
 	struct zwp_virtual_keyboard_v1 *keyboard;
 	struct zwlr_virtual_pointer_v1 *pointer;
 	uint8_t down[KEY_CNT / 8 + 1], buttons;
+	volatile uint32_t touched; /* when a key or a button was last pressed */
+	volatile int fast;         /* the client gets H.264 from the graphics card */
+	volatile uint32_t asked;   /* since when it has not confirmed any of that. 0: it has */
 } Sub;
 
 /* main.c */
@@ -110,6 +116,13 @@ BOOL put(Sub *s, const uint8_t *data, uint32_t format, uint32_t stride, RECTANGL
 BOOL set_size(Sub *s, uint32_t w, uint32_t h);
 void kick(Sub *s, rdpShadowClient *c, int sock, uint32_t why);
 void post_to_holder(Sub *s, uint32_t type, SHADOW_MSG_OUT *m);
+void read_shared(const char *name, char text[16]);      /* small files shared with the settings app. No file: "" */
+void write_shared(const char *name, const char *text);
+
+/* pictures.c */
+void pictures_start(Sub *s, rdpShadowClient *c);
+int pictures_stop(rdpShadowClient *c, int by_itself);    /* 1: H.264 was still on trial with it */
+void pictures_changed(const rdpShadowSurface *f, const RECTANGLE_16 *r);
 
 /* desktop.c */
 int desktop_connect(Sub *s);                            /* 1 when niri is there and has a screen */

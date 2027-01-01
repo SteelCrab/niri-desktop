@@ -19,4 +19,4 @@ done
 "${CC:-cc}" -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
     -Wno-sign-compare -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3 \
     -D_GNU_SOURCE -fPIE -pie -Wl,-z,relro,-z,now -Isrc -Ibuild $cflags \
-    -o "${1:-niri-rdp}" src/*.c "${sources[@]}" $libs -lpam -pthread -lm
+    -o "${1:-niri-rdp}" src/*.c "${sources[@]}" $libs -lpam -pthread -lm -ldl

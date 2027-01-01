@@ -30,10 +30,14 @@ run the offline checks as your regular user.
 
 ```sh
 sudo apt install build-essential pkg-config freerdp3-dev libwinpr3-dev \
-    libpam0g-dev libwayland-dev libwayland-bin libpango1.0-dev libsystemd-dev libpulse-dev
+    libpam0g-dev libwayland-dev libwayland-bin libpango1.0-dev libsystemd-dev libpulse-dev \
+    libffmpeg-nvenc-dev
 ./build.sh
 python3 test/install.py
 ```
+
+`libffmpeg-nvenc-dev` holds headers only. The NVIDIA driver's own libraries are
+opened when a client connects, so the same program runs on computers without them.
 
 The build regenerates Wayland bindings in `build/` using `wayland-scanner`.
 The XML files in [proto](proto/) retain their upstream copyright and license
@@ -64,6 +68,26 @@ before approving the prompt to close an existing GNOME desktop.
 
 View logs with `journalctl -u niri-rdp -u niri-desktop`. The server keeps
 its certificate and private key under `/var/lib/niri-rdp`.
+
+## How the picture is sent
+
+With an NVIDIA card and a client that reads H.264, the card compresses the
+picture ([pictures.c](src/pictures.c), [video.c](src/video.c)). In a test at
+2880x1800 this took the server from about 4 processor cores to less than 0.1.
+Without such a card, above 3840x2304 or 4096x2160 pixels, or when the card fails
+or does not answer within a second, the processor takes over and the connection
+stays. If the card answers late, the next connection uses it again.
+
+Files in `~/.local/state/niri-settings/` control this. The settings app of the
+desktop writes the first one. It applies to the next connection.
+
+| File | Content |
+| --- | --- |
+| `remote-video` | Missing or empty: the card, with reduced color detail (4:2:0). `full`: the card with full color detail (4:4:4). `off`: the processor. |
+| `video-420`, `video-444` | Written by the server. `works` after five minutes of normal use. `broken` when the client never confirmed a picture, or left within a minute of the first one and was back within two minutes for the same kind. 4:2:0, and a kind that has worked before, has to fail twice in a row. A lost network does not count. The server no longer uses a broken kind. Delete the file to try again. |
+
+[yuv.c](gpu/yuv.c) converts the colors on the card. Its compiled form is in
+`src/yuv.ptx.h`. Run [gpu/build.sh](gpu/build.sh) with Clang after changing it.
 
 ## Remove
 

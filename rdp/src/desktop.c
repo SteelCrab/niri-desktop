@@ -124,6 +124,10 @@ static int have_buffer(Sub *s)
 	return (s->buffer = new_buffer(s, s->w, s->h, s->stride, s->format, &s->data)) != NULL;
 }
 
+/* Pictures a second, for a client that gets them from the graphics card. waiting: how many it has not confirmed yet.
+ * The library's own number falls to 10 as soon as there are two, which happens on every network with some delay. */
+static UINT32 rate(UINT32 waiting) { return waiting < 3 ? 60 : waiting < 4 ? 30 : waiting < 5 ? 15 : 5; }
+
 /* One step: ask for a picture when it is time, hand over a finished one. */
 void desktop_capture(Sub *s)
 {
@@ -155,9 +159,9 @@ void desktop_capture(Sub *s)
 	if (!s->agreed) return;
 	UINT32 fps = 30;
 	ArrayList_Lock(s->common.server->clients);
-	if (ArrayList_Count(s->common.server->clients) == 1) {
-		rdpShadowClient *c = ArrayList_GetItem(s->common.server->clients, 0);
-		if (c && c->encoder) fps = shadow_encoder_preferred_fps(c->encoder);
+	{ /* others may be there: somebody who has not logged in, or the one before */
+		pthread_mutex_lock(&s->who); rdpShadowClient *c = s->holder; pthread_mutex_unlock(&s->who);
+		if (c && ArrayList_Contains(s->common.server->clients, c) && c->encoder) fps = s->fast ? rate(shadow_encoder_inflight_frames(c->encoder)) : shadow_encoder_preferred_fps(c->encoder);
 	}
 	ArrayList_Unlock(s->common.server->clients);
 	if (fps < 5) fps = 5;
@@ -181,12 +185,20 @@ void cursor_send(Sub *s)
 {
 	uint32_t w = s->cursor_bw, h = s->cursor_bh;
 	if (!s->cursor_have || !w || !h || w > 96 || h > 96) return;
+	/* The Mac app takes the rows of a picture to be padded to 4 bytes, but RDP pads them to 2. Both are the same
+	 * if the width is a multiple of 32, for the colours as well as for the mask. The rest stays transparent. */
+	uint32_t side = ((w > h ? w : h) + 31) / 32 * 32;
+	uint8_t *square = calloc((size_t)side * side, 4);
+	if (!square) return;
+	for (uint32_t y = 0; y < h; y++) memcpy(square + (size_t)y * side * 4, s->cursor_last + (size_t)y * w * 4, (size_t)w * 4);
 	SHADOW_MSG_OUT_POINTER_ALPHA_UPDATE *m = calloc(1, sizeof *m);
-	if (!m) return;
-	m->common.Free = cursor_free; m->width = w; m->height = h;
+	if (!m) { free(square); return; }
+	m->common.Free = cursor_free; m->width = side; m->height = side;
 	m->xHot = s->cursor_x < 0 ? 0 : (uint32_t)s->cursor_x < w ? (uint32_t)s->cursor_x : w - 1;
 	m->yHot = s->cursor_y < 0 ? 0 : (uint32_t)s->cursor_y < h ? (uint32_t)s->cursor_y : h - 1;
-	if (shadow_subsystem_pointer_convert_alpha_pointer_data_to_format(s->cursor_last, s->cursor_bformat == WL_SHM_FORMAT_ABGR8888 ? PIXEL_FORMAT_RGBA32 : PIXEL_FORMAT_BGRA32, TRUE, w, h, m) < 0) { free(m); return; }
+	int done = shadow_subsystem_pointer_convert_alpha_pointer_data_to_format(square, s->cursor_bformat == WL_SHM_FORMAT_ABGR8888 ? PIXEL_FORMAT_RGBA32 : PIXEL_FORMAT_BGRA32, TRUE, side, side, m);
+	free(square);
+	if (done < 0) { free(m); return; }
 	post_to_holder(s, SHADOW_MSG_OUT_POINTER_ALPHA_UPDATE_ID, &m->common);
 }
 static void cf_transform(void *d, struct ext_image_copy_capture_frame_v1 *f, uint32_t t) {}
@@ -358,6 +370,7 @@ static void key(Sub *s, uint32_t code, int on)
 	int was = s->down[code / 8] >> (code % 8) & 1;
 	if (!code || was == on) return; /* the client repeats held keys, but the apps do that themselves */
 	s->down[code / 8] ^= 1 << (code % 8);
+	if (on) s->touched = ms();
 	zwp_virtual_keyboard_v1_key(s->keyboard, ms(), code, on);
 }
 static const uint32_t button_codes[5] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA };
@@ -365,6 +378,7 @@ static void button(Sub *s, int n, int on)
 {
 	if ((s->buttons >> n & 1) == on) return;
 	s->buttons ^= 1 << n;
+	if (on) s->touched = ms();
 	zwlr_virtual_pointer_v1_button(s->pointer, ms(), button_codes[n], on);
 }
 void release_all(Sub *s)
