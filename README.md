@@ -1,26 +1,86 @@
 # niri-desktop
 
-A Korean-language desktop shell for [niri](https://github.com/YaLTeR/niri)
-on Linux. A single Rust application draws the top bar, dock, wallpaper,
-launcher, settings and control center using [iced](https://iced.rs/) and
-Wayland layer surfaces. Install the niri compositor separately.
+[niri](https://github.com/niri-wm/niri)에 얹는 한국어 데스크톱입니다.
+상단 바, 독, 검색, 제어센터, 설정, 잠금 화면을 Rust 프로그램 하나가 그립니다.
 
-[한국어 사용법](docs/ko.md) · [Keyboard shortcuts](#shortcuts)
+[English](docs/en.md)
 
-![A file manager, the control center and the dock](docs/desktop.png)
+![터미널을 검색해 열고 편집기에 글을 쓴 뒤 전체 창을 한눈에 보는 모습](docs/hero.gif)
 
-*Screenshots use an isolated session with invented notifications, music and network data.*
+## 기능
 
-## Try it
+Super는 윈도우 키입니다. 화면과 맥 키보드에서는 Super가 ⌘, Alt가 ⌥입니다.
 
-Use a current stable Rust toolchain with Cargo, a C linker, `pkg-config` and
-the Wayland and xkbcommon development libraries. The desktop expects a niri
-session with D-Bus, `gio`, `gsettings`, Mako and swaylock. Install Noto Sans
-CJK KR for Korean text and FiraCode Nerd Font Propo for status icons.
+### 검색
 
-Run these commands as the desktop user. Check the dry run before installing.
-The installer refuses to overwrite existing targets, so a separate Linux
-account is useful for trying the shell alongside a customized niri setup.
+**Super + D**로 앱, 단축키, 명령어를 찾습니다. 한/영 전환을 잊고 쳐도 찾습니다.
+
+![캡처, top, 시계를 차례로 검색하는 모습](docs/search.gif)
+
+### 독
+
+고정하지 않은 앱도 켜 두면 구분선 오른쪽에 나타납니다. 왼쪽으로 끌면 고정되고, `+`로도 앱을 넣고 뺍니다.
+
+![시계를 끌어 고정하고 계산기를 추가하는 모습](docs/dock.gif)
+
+### 작업공간
+
+번호 옆에 열린 앱이 보입니다. 크롬과 파이어폭스의 작은 동영상 창(PiP)은 작업공간을 옮겨도 따라옵니다.
+
+![작업공간을 옮겨도 동영상 창이 따라오는 모습](docs/workspaces.gif)
+
+### 제어센터
+
+**Super + Shift + C**로 와이파이, 블루투스, 소리, 밝기, 전원 모드, 음악을 다룹니다.
+상단 바의 계기판 아이콘을 누르면 CPU, 메모리, 온도가 보입니다.
+
+![CPU와 온도를 보고 와이파이 목록, 소리, 전원 모드를 다루는 모습](docs/control.gif)
+
+### 달력과 알림
+
+가운데 시계를 누르면 달력, 지난 알림, 방해 금지가 나옵니다.
+
+![알림이 오고 달력에서 확인한 뒤 지우는 모습](docs/calendar.gif)
+
+### 화면 캡처
+
+**Ctrl + Alt + S**로 영역, 창, 화면 전체를 찍습니다. 3초나 10초 뒤에 찍을 수도 있습니다.
+
+![영역을 골라 캡처하는 모습](docs/capture.gif)
+
+### 배경화면
+
+배경을 오른쪽 클릭해 사진을 고르고 확대, 밝기, 흐림, 색 진하기를 맞춥니다.
+
+![배경 사진을 바꾸고 흐리게 만드는 모습](docs/wallpaper.gif)
+
+### 라이트와 다크
+
+제어센터에서 한 번에 바꿉니다. 시스템 색상 모드를 따르는 앱도 함께 바뀝니다.
+
+![다크 모드를 켰다 끄는 모습](docs/dark.gif)
+
+### 설정
+
+배율과 해상도, 독 크기, 창 사이 간격, 마우스, 키보드, 네트워크, 절전을 한곳에서 바꿉니다.
+
+![독 크기와 창 사이 간격을 바꾸고 네트워크 탭을 여는 모습](docs/settings.gif)
+
+### 잠금
+
+**Super + Alt + L**이나 전원 메뉴로 잠그고 계정 암호로 풉니다. 자동 잠금은 설정에서 시간을 고르면 켜집니다.
+
+![화면을 잠갔다 푸는 모습](docs/lock.gif)
+
+### 단축키 안내
+
+독의 키보드 아이콘을 누르고 단축키에 마우스를 올리면 동작을 미리 보여 줍니다. 모두 27개입니다.
+
+![단축키 동작을 미리 보는 모습](docs/shortcuts.gif)
+
+## 설치
+
+niri 26.12와 Rust, [몇 가지 프로그램과 글꼴](docs/ko.md#설치)이 필요합니다.
 
 ```sh
 git clone https://github.com/SteelCrab/niri-desktop.git
@@ -28,171 +88,29 @@ cd niri-desktop
 cargo build --release --locked
 target/release/niri-desktop --dry-run
 target/release/niri-desktop --install
-niri validate -c ~/.config/niri/config.kdl
 ```
 
-The installer copies the executable to `~/.local/bin/niri-desktop`, places
-niri, Mako and swaylock files under `~/.config`, and adds **설정** and
-**꾸미기** to `~/.local/share/applications`. It leaves package installation
-to your distribution. Save your work, log out and select **Niri** at login.
+`--dry-run`은 설치될 파일만 보여 줍니다.
+이미 있는 파일이 하나라도 있으면 아무것도 바꾸지 않고 멈추니, 먼저 다른 곳으로 옮기세요.
+설치가 끝나면 로그아웃하고 로그인 화면에서 **Niri**를 고르세요.
 
-## Using the desktop
+## 단축키
 
-- **Search and pin apps.** Press **Super + D** to find apps, shortcuts and
-  commands. Commands open in Ghostty for review before you press Enter.
-  Use **+** on the dock to pin apps and drag icons to reorder them. Other
-  running apps appear to the right of a line while they have a window. Drag one
-  over the line to pin it, or turn this off with
-  **설정 → 창 → 실행 중인 앱도 표시**.
-- **Switch workspaces.** Click a workspace number in the top bar. Its icons
-  show open apps. Browser picture-in-picture windows with recognized English
-  or Korean titles follow workspace changes.
-- **Adjust the layout.** Panels scale with the available logical screen size.
-  Narrow screens show a shorter clock and hide the tray. Open **설정 → 화면**
-  for resolution and scaling from 50% to 200%, or **설정 → 창 → 독 크기** to
-  size the dock independently from 70% to 160%. A new resolution is undone
-  after 12 seconds unless you choose **이대로 두기**.
-
-  ![Window settings with the dock size](docs/settings.png)
-
-- **Capture the screen.** Press **Ctrl + Alt + S** to capture an area, a window
-  or the whole screen, with an optional delay of 3 or 10 seconds.
-- **Customize the background.** Right-click the wallpaper to open the gallery.
-  Choose or add a picture or a plain color, adjust zoom, brightness, blur and
-  color strength, or select one of six palettes. Point at a picture to move your
-  own to the trash or to hide one of the system's. Pictures set as background in
-  the photo or file app are taken over as well. Tap **Super**
-  to open the overview with the same wallpaper. Choose light, dark or system
-  default under **설정 → 화면 → 색상 모드**. **웹페이지도 어둡게** also darkens
-  light websites in Chrome and related browsers while dark mode is on. Restart
-  the browser to apply it. Dark logos can become hard to see. Only niri follows
-  the color mode, so if you leave niri in dark mode, pages stay dark in GNOME
-  too. Turn the option off first if you do not want that.
-
-### Lock and sleep
-
-Press **Super + Alt + L** or use the power menu to lock the screen. The lock
-screen checks your account password through PAM and starts again if it fails,
-so the desktop stays covered. swaylock remains as a fallback, and its PAM
-service is used when it is installed.
-
-![Lock screen with the wallpaper, the clock and a password field](docs/lock.png)
-
-**설정 → 잠금과 절전** sets automatic locking, turning the screen off, sleep on
-battery or mains power, and what closing the lid does. Automatic actions are
-off until you choose a time, except that the screen turns off one minute after
-you lock it. **잠근 뒤 화면 끄기** switches that off. The screen locks before the
-computer sleeps unless you turn that off. **깨어 있기** in the power menu pauses
-automatic actions, and a cup in the top bar shows that it is on.
-
-If another user or program blocks sleep, the power menu says who and lets you
-continue after administrator approval. With the lid closed, the screen is locked
-instead, and the computer sleeps once nothing is in the way. Over remote desktop,
-only automatic locking runs, because sleep or a dark screen would end the
-connection.
-
-### Calendar and notifications
-
-Click the clock in the center of the top bar to open the month view and mark
-visible notifications as read. Use the arrows to change months and **오늘**
-to return to the current month. **방해 금지** toggles Do Not Disturb.
-**모두 지우기** clears the panel and dismisses active Mako notifications.
-
-![Calendar with example notifications](docs/calendar.png)
-
-### Connections and devices
-
-Press **Super + Shift + C** for Wi-Fi, Bluetooth, audio, media and brightness.
-Open **설정 → 네트워크** for Wi-Fi and Ethernet status, IP addresses, gateways
-and DNS. When a Wi-Fi adapter is available, the Wi-Fi button
-(**주변 네트워크**) opens the Wi-Fi picker. Click a saved connection to edit it
-or **+** (**연결 추가**) to add one. Both open NetworkManager's editor. Saving an
-active connection may interrupt a remote session, so the page asks first.
-
-![Wi-Fi and Ethernet settings with example connections](docs/network.png)
-
-### Desktop integrations
-
-| Feature | Tools and services |
+| 키 | 동작 |
 | --- | --- |
-| Dock favorites | The `org.gnome.shell` schema, provided by `gnome-shell-common` on Ubuntu. Pins are shared with GNOME for this account. |
-| App defaults and wallpaper picker | `xdg-mime` and Zenity |
-| HEIC, AVIF, TIFF and SVG wallpapers | ImageMagick or `glycin-thumbnailer` |
-| Terminal and Korean input | Ghostty, IBus and `ibus-hangul` |
-| Sound and media | PipeWire, WirePlumber, `pactl` and `playerctl` |
-| Devices | `nmcli`, `nm-connection-editor`, `bluetoothctl`, `brightnessctl` and `powerprofilesctl` |
-| Lock and sleep | PAM, systemd-logind and swaylock as a fallback |
-| Session | MATE polkit agent, desktop portals and `xwayland-satellite` for X11 apps |
+| Super + T | 터미널 |
+| Super만 눌렀다 떼기 | 전체 창 한눈에 보기 |
+| Super + 방향키 | 다른 창으로 이동 |
+| Super + Q | 창 닫기 |
+| Super + F | 열 너비 최대화 |
+| Super + 1–9 | 작업공간 이동 |
 
-## Remote desktop
+나머지는 [단축키 표](docs/ko.md#단축키)에 있습니다.
 
-The optional RDP server and the previous shell are available on
-the [legacy branch](https://github.com/SteelCrab/niri-desktop/tree/legacy/rdp).
-Installing the main branch does not set up a remote login service.
+## 더 보기
 
-While that server runs, **설정 → 화면 → 맥에서 보는 화면** sets the size and
-scaling for the next connection. **화면 전송** chooses how the picture is sent:
-**그래픽카드** compresses it as H.264 on an NVIDIA card, **색까지 선명하게** does
-the same with full color detail, and **프로세서** works without a card.
+- [자세한 사용법](docs/ko.md)
+- [맥에서 접속하는 RDP 서버](https://github.com/SteelCrab/niri-desktop/tree/legacy/rdp)
 
-## Checks
-
-```sh
-cargo test --locked
-niri validate -c config/niri/config.kdl
-niri validate -c config/niri/native.kdl
-```
-
-## Attribution
-
-[config.kdl](config/niri/config.kdl) adapts niri's default configuration,
-copyright 2024 YaLTeR, under [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt).
-
-## Shortcuts
-
-Click the keyboard icon on the dock or **단축키** in Settings (**설정**).
-Hover over any of the 27 shortcuts to preview its action without running it.
-**Super + Shift + /** opens niri's built-in shortcut overlay.
-
-![Shortcut guide previewing Super + T to open a terminal](docs/hotkeys.png)
-
-### Everyday actions
-
-On a Mac, use Command for Super and Option for Alt. If the client intercepts
-a shortcut, the last column lists fallback keys defined in
-[config/niri/native.kdl](config/niri/native.kdl).
-
-| Keys | Action | RDP alternative |
-| --- | --- | --- |
-| Super + D | Search apps, commands and shortcuts | Ctrl + Alt + D |
-| Super + Shift + C | Toggle the control center | |
-| Super + T | Open Ghostty | Ctrl + Alt + T |
-| Super + Shift + / | Show niri's shortcut overlay | Ctrl + Alt + K |
-| Tap Super | Toggle the overview | |
-| Super + Q | Close the focused window | Ctrl + Alt + W |
-| Super + Shift + F | Toggle fullscreen | Ctrl + Alt + F |
-| Super + Alt + L | Lock the screen | |
-| Super + Shift + E | Show the logout confirmation | Ctrl + Alt + Q |
-| Print Screen | Select an area to capture. Add Ctrl for the whole screen or Alt for the window. | |
-| Ctrl + Alt + S | Open the capture menu | |
-
-### Windows and workspaces
-
-Windows can stack vertically in a column. Moving a column moves every window in it.
-
-| Keys | Action |
-| --- | --- |
-| Super + ← / → | Focus the column to the left or right |
-| Super + ↑ / ↓ | Focus the window above or below |
-| Super + Ctrl + arrow | Move the column left or right, or the window up or down |
-| Super + F | Toggle maximized column width |
-| Super + R | Cycle through preset column widths |
-| Super + `-` / `=` | Decrease or increase width by 10%. Add Shift to adjust height. |
-| Super + `[` / `]` | Join or split a column on the left or right |
-| Super + W | Toggle tabs for the column |
-| Super + V | Switch the window between floating and tiled |
-| Super + 1–9 | Go to a numbered workspace |
-| Super + Ctrl + 1–9 | Send the column to a numbered workspace |
-| Super + U / I | Go to the workspace below or above |
-| Super + Ctrl + U / I | Send the column to the workspace below or above |
-| Super + Shift + arrow | Focus the monitor in that direction |
+화면 속 파일, 알림, 음악, 네트워크 정보는 지어낸 것입니다.
+[config.kdl](config/niri/config.kdl)은 niri 기본 설정(© 2024 YaLTeR)을 고친 것이며 [GPL-3.0-or-later](LICENSES/GPL-3.0-or-later.txt)를 따릅니다.
