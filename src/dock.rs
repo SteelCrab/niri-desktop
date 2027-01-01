@@ -1317,8 +1317,12 @@ fn shortcuts(kdl: &[String]) -> (HashMap<String, Vec<String>>, Vec<Entry>) {
             let (verb, args) = (&action.words[0], &action.words[1..]);
             let joined = args.join(" ");
             let spawned = verb.starts_with("spawn");
-            if spawned && let Some((_, command)) = joined.rsplit_once("niri-desktop") {
-                let command = command.trim_matches(|c: char| c == '"' || c.is_whitespace());
+            // Our other commands, such as the lock, are listed by what they do.
+            let panel = joined
+                .rsplit_once("niri-desktop")
+                .map(|(_, command)| command.trim_matches(|c: char| c == '"' || c.is_whitespace()))
+                .filter(|c| *c == "search" || PANELS.iter().any(|[_, command, ..]| command == c));
+            if spawned && let Some(command) = panel {
                 add(panels.entry(command.to_owned()).or_default());
                 continue;
             }
@@ -3191,6 +3195,8 @@ mod tests {
                 /-Mod+Z { quit; }
                 Mod+3 { focus-workspace 3; }
                 Mod+N hotkey-overlay-title="메모  [ ⌘N ]" { spawn "notes"; }
+                Mod+I hotkey-overlay-title="와이파이" { spawn "niri-desktop" "wifi"; }
+                Super+Alt+L { spawn-sh r#""$HOME/bin/niri-desktop" lock || exec swaylock"#; }
                 Mod+P { spawn "unknown"; }
                 Mod+J { some-new-action; }
             }
@@ -3210,6 +3216,8 @@ mod tests {
                 ("전체 창 한눈에 보기", "⌘".into()),
                 ("3번 작업공간으로 이동", "⌘ 3".into()),
                 ("메모", "⌘ N".into()),
+                ("와이파이", "⌘ I".into()),
+                ("화면 잠금", "⌘ ⌥ L".into()),
                 ("some-new-action", "⌘ J".into()),
             ]
         );
@@ -3237,6 +3245,7 @@ mod tests {
             "다음 곡",
             "화면 어둡게",
             "터치패드 켜기/끄기",
+            "화면 잠금",
         ] {
             assert!(found.iter().any(|it| it.name == name), "{name}");
         }
