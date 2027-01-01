@@ -1,0 +1,1028 @@
+#!/usr/bin/python3 -I
+"""상단 바의 제어센터: 와이파이, 블루투스, 유선, 방해금지, 전체 화면, 화면 캡처, 밝게/어둡게, 배경화면, 밝기, 소리, 미디어, 전원 모드, 지난 알림.
+
+niri가 시작할 때 --hidden 으로 띄워 숨어 있는다. 상단 바의 버튼이나 ⌘⇧C는 이 파일을 한 번 더
+실행하는 것이며, 이미 떠 있는 제어센터에 신호만 보내 펼치거나 접는다. 꺼져 있으면 새로 띄운다.
+Esc나 바깥을 누르면 접힌다. 값은 펼쳐져 있는 동안에만 1초마다 새로 읽는다.
+글자는 거의 쓰지 않는다. 이름과 자세한 값은 마우스를 올리면 나온다.
+와이파이와 블루투스는 누르면 바로 아래에 목록이 펼쳐진다. 하는 일은 radio.py에 있다.
+밝기: 노트북 화면이 켜져 있으면 그 화면의 밝기를, 맥에서 보고 있으면(노트북 화면은 꺼져 있다) 보이는 화면을 어둡게 한다.
+전체 화면에서는 상단 바가 가려진다. 마우스를 화면 맨 위 가운데로 올리면 "전체 화면 끝내기"가 내려온다.
+  niri-control --hidden   숨은 채로 띄우기 (이미 떠 있으면 아무것도 안 함)
+  niri-control --wifi, --bluetooth   그 목록을 펼친 채로
+  niri-control --button   상단 바 버튼에 쓸 그림을 출력
+  niri-control --state    창을 열지 않고 읽은 값만 출력
+"""
+import fcntl, glob, html, json, os, re, signal, socket, subprocess, sys, threading, time
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "theme"))
+import niri_theme
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import radio
+
+TOP, SIDE, WIDTH = 52, 16, 324   # 상단 바 바로 아래, 바와 오른쪽 끝을 맞춘다
+SHOWN = 4                        # 한 번에 보이는 지난 알림 수
+EDGE = 4                         # 전체 화면에서 마우스를 알아채는 맨 위 띠의 두께
+EDGE_WAIT, EDGE_STAY, TOLD = 120, 700, 3000   # 단추가 내려오고, 올라가고, 처음에 보이는 시간 (1000분의 1초)
+QUIET = "do-not-disturb"         # ~/.config/mako/config 에 같은 이름의 모드가 있다
+BAR_SIGNAL = signal.SIGRTMIN + 8 # waybar의 custom/control 에 적힌 signal 8
+MODES = (("power-saver", "절전"), ("balanced", "균형"), ("performance", "최고 성능"))   # 아이콘 이름은 power-profile-...
+LIGHT = os.path.expanduser("~/.local/state/niri-control/light")   # 맥에서 보는 화면의 밝기 (30~100)
+DARKEST = 30                     # 이보다 어두우면 되돌릴 슬라이더를 찾을 수 없다
+WALLPAPER = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "wallpaper/niri-wallpaper")
+SETTINGS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "settings/niri-settings")
+shown_player = [None]            # 멈췄다가 다시 재생할 때 다른 프로그램으로 넘어가지 않게
+SINKS = {"niri_rdp": "맥에서 나는 소리", "auto_null": "소리 장치 없음"}
+
+
+# ---- 값 읽기와 바꾸기 --------------------------------------------------------
+def out(*args):
+    """명령의 출력. 실패하면 빈 글자."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=2, env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout.strip("\n")   # strip()은 playerctl의 빈 칸까지 지운다
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def ask(bus, name, path, interface, method, args=None):
+    """D-Bus로 묻는다. 그 프로그램이 없으면 None."""
+    try:
+        got = Gio.bus_get_sync(bus).call_sync(name, path, interface, method, args, None, Gio.DBusCallFlags.NONE, 1500, None).unpack()
+        return got[0] if got else ()
+    except GLib.Error:
+        return None
+
+
+def one_line(words):
+    return " ".join(words.split())
+
+
+def props(name, path, interface):
+    return ask(Gio.BusType.SYSTEM, name, path, "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (interface,)))
+
+
+def mako(method, args=None):
+    return ask(Gio.BusType.SESSION, "org.freedesktop.Notifications", "/fr/emersion/Mako", "fr.emersion.Mako", method, args)
+
+
+def read_sound():
+    try:
+        sinks = json.loads(out("pactl", "-f", "json", "list", "sinks"))
+    except ValueError:
+        return None
+    name = out("pactl", "get-default-sink")
+    for s in sinks:
+        if s["name"] == name:
+            levels = [int(v["value_percent"].rstrip("%")) for v in s["volume"].values()]
+            return {"name": SINKS.get(name) or s["description"], "volume": max(levels, default=0), "mute": s["mute"], "real": name != "auto_null"}
+
+
+def screen_light():
+    """노트북 화면의 밝기 (파일, 지금, 최대). 없거나, 맥에서 보는 동안이라 꺼져 있으면 None."""
+    for folder in glob.glob("/sys/class/backlight/*"):
+        try:
+            now, most = (int(open(os.path.join(folder, f)).read()) for f in ("brightness", "max_brightness"))
+        except (OSError, ValueError):
+            continue
+        if now > 0 and most > 0 and any(n.startswith(("eDP", "LVDS", "DSI")) for n in screens()):   # GNOME 안에 뜬 niri에서는 건드리지 않는다
+            return os.path.basename(folder), now, most
+
+
+def read_light():
+    panel = screen_light()
+    return {"panel": True, "value": max(1, round(panel[1] * 100 / panel[2]))} if panel else {"panel": False, "value": None}
+
+
+def screen_light_quietly():
+    try:
+        return screen_light()
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def set_light(value):
+    panel = screen_light()
+    if panel:
+        out("brightnessctl", "-q", "-d", panel[0], "set", f"{max(3, value):.0f}%")
+
+
+def read_battery():
+    b = props("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.UPower.Device")
+    if not b or not b.get("IsPresent"):
+        return None
+    left = b.get("TimeToEmpty") if b["State"] == 2 else b.get("TimeToFull") if b["State"] == 1 else 0
+    span = f"{left // 3600}시간 {left % 3600 // 60}분" if left and left >= 3600 else f"{left // 60}분" if left else ""
+    words = f"배터리 {b['Percentage']:.0f}%" + {1: f", 완충까지 {span}" if span else ", 충전 중", 2: f", {span} 남음" if span else "", 4: ", 완충됨"}.get(b["State"], ", 전원에 연결됨")
+    return {"percent": int(b["Percentage"]), "charging": b["State"] == 1, "words": words}
+
+
+def read_modes():
+    p = props("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles")
+    return p and {"now": p["ActiveProfile"], "all": [x["Profile"] for x in p["Profiles"]]}
+
+
+def read_song():
+    """재생 중인 것. 여럿이면 소리가 나는 것을, 없으면 멈춰 둔 것을."""
+    parts = ("status", "playerInstance", "title", "artist", "position", "mpris:length", "mpris:artUrl")
+    names, lines, form = out("playerctl", "-l").splitlines(), {}, "\x1f".join("{{%s}}" % x for x in parts)
+    jobs = [threading.Thread(target=lambda n=n: lines.update({n: out("playerctl", "-p", n, "metadata", "--format", form)}), daemon=True) for n in names]   # 하나가 멈춰 있어도 나머지는 보인다
+    for j in jobs:
+        j.start()
+    end = time.monotonic() + .6
+    for j in jobs:
+        j.join(max(0, end - time.monotonic()))
+    found = [lines[n].split("\x1f") for n in names if n in lines]
+    found = sorted((f for f in found if len(f) == len(parts) and f[0] in ("Playing", "Paused") and f[2].strip()), key=lambda f: (f[0] != "Playing", f[1] != shown_player[0]))
+    if not found:
+        return None
+    status, player, title, artist, at, length, art = found[0]
+    shown_player[0] = player
+    number = lambda x: int(float(x)) if x.replace(".", "", 1).isdigit() else 0
+    return {"playing": status == "Playing", "player": player, "title": one_line(title), "artist": one_line(artist), "part": min(1, number(at) / number(length)) if number(length) else None,
+            "art": Gio.File.new_for_uri(art).get_path() if art.startswith("file://") else None}   # 인터넷 주소의 그림은 받지 않는다
+
+
+def read_notes():
+    """지금 떠 있는 알림과 지나간 알림. 최근 것이 앞에 온다."""
+    now, past = mako("ListNotifications"), mako("ListHistory")
+    if now is None:
+        return None
+    seen = {n["id"]: n for n in [*(past or []), *now]}
+    plain = lambda body: html.unescape(re.sub(r"</?(?:b|i|u|a|img)\b[^>]*>", "", body))   # 알림 본문에는 <b> 같은 표시가 섞여 온다
+    return [{"id": i, "app": one_line(n.get("app-name", "")), "title": one_line(n.get("summary", "")), "body": one_line(plain(n.get("body", "")))[:300]} for i, n in sorted(seen.items(), reverse=True)]
+
+
+def read_all(wait=4.5, section=None):
+    """모두 함께 읽는다. wait초 안에 대답하지 않은 것은 빼고 돌려준다. section은 펼쳐 둔 목록."""
+    readers = {"sound": read_sound, "net": lambda: radio.read_net(section == "wifi"), "blue": radio.read_blue, "light": read_light, "battery": read_battery, "modes": read_modes, "song": read_song, "notes": read_notes,
+               "quiet": lambda: QUIET in (mako("ListModes") or ()), "mako": lambda: ask(Gio.BusType.SESSION, "org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetNameOwner", GLib.Variant("(s)", ("org.freedesktop.Notifications",)))}
+    found = {}
+
+    def one(key, read):
+        try:
+            found[key] = read()
+        except (KeyError, TypeError, ValueError, IndexError):   # 프로그램이 바뀌어 모르는 값이 오면 그 칸만 숨긴다
+            found[key] = None
+    jobs = [threading.Thread(target=one, args=x, daemon=True) for x in readers.items()]
+    for j in jobs:
+        j.start()
+    end = time.monotonic() + wait
+    for j in jobs:
+        j.join(max(0, end - time.monotonic()))
+    return dict(found)
+
+
+def set_quiet(on):
+    modes = [m for m in mako("ListModes") or () if m != QUIET]
+    mako("SetModes", GLib.Variant("(as)", ([*modes, QUIET] if on else modes,)))
+    subprocess.run(["pkill", f"-{int(BAR_SIGNAL)}", "-x", "-u", str(os.getuid()), "waybar"], check=False)   # 상단 바의 버튼 그림을 바꾼다
+
+
+def set_mode(name):
+    """바꾸면 True. 원격 로그인으로 켠 "Niri (원격)"에서는 시스템이 허락하지 않아 False."""
+    return ask(Gio.BusType.SYSTEM, "org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.DBus.Properties", "Set",
+        GLib.Variant("(ssv)", ("org.freedesktop.UPower.PowerProfiles", "ActiveProfile", GLib.Variant("s", name)))) is not None
+
+
+# ---- 전체 화면 --------------------------------------------------------------
+def niri_socket(request):
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(os.environ["NIRI_SOCKET"]); s.sendall(json.dumps(request).encode() + b"\n")
+        return s, s.makefile(encoding="utf-8")
+    except BaseException:
+        s.close()
+        raise
+
+
+def screens():
+    s, answer = niri_socket("Outputs")
+    with s, answer:
+        s.settimeout(2)
+        return json.loads(answer.readline())["Ok"]["Outputs"]
+
+
+def read_screen(name):
+    """화면의 자리와 크기 (왼쪽, 위, 너비, 높이). 꺼져 있으면 None."""
+    place = screens().get(name, {}).get("logical")
+    return place and tuple(place[k] for k in ("x", "y", "width", "height"))
+
+
+def watch_window(tell):
+    """지금 창이 바뀔 때마다 tell(창 번호, 전체 화면이면 그 화면의 자리)을 부른다. 창이 없으면 번호가 None.
+
+    niri는 창이 전체 화면인지 따로 알려 주지 않는다. 바 두 개가 자리를 차지하고 있으므로
+    화면과 크기가 똑같은 창은 전체 화면인 창뿐이다. 배율이 1.5 같은 때에는 niri가 화면 크기를
+    내림해서 알려 주므로 창이 조금 더 크게 나온다."""
+    windows, spaces, last = {}, {}, None
+    s, news = niri_socket("EventStream")
+    with s, news:
+        for line in news:
+            (kind, e), = json.loads(line).items()
+            if kind == "WorkspacesChanged":
+                spaces = {w["id"]: w for w in e["workspaces"]}
+            elif kind == "WorkspaceActivated" and e["focused"]:
+                for w in spaces.values():
+                    w["is_focused"] = w["id"] == e["id"]
+            elif kind == "WorkspaceActiveWindowChanged" and e["workspace_id"] in spaces:
+                spaces[e["workspace_id"]]["active_window_id"] = e["active_window_id"]
+            elif kind == "WindowsChanged":
+                windows = {w["id"]: w["layout"]["tile_size"] for w in e["windows"]}
+            elif kind == "WindowOpenedOrChanged":
+                windows[e["window"]["id"]] = e["window"]["layout"]["tile_size"]
+            elif kind == "WindowClosed":
+                windows.pop(e["id"], None)
+            elif kind == "WindowLayoutsChanged":
+                windows.update((i, layout["tile_size"]) for i, layout in e["changes"])
+            else:
+                continue
+            space = next((w for w in spaces.values() if w["is_focused"]), {})
+            now = space.get("active_window_id"), space.get("output")
+            now = *now, windows.get(now[0])
+            if now != last:
+                last = now
+                window, output, size = now
+                screen = read_screen(output) if size and output else None
+                full = bool(screen) and all(-.01 <= a - b < 2 for a, b in zip(size, screen[2:]))
+                tell(window if size else None, screen if full else None)
+
+
+# ---- 창 --------------------------------------------------------------------
+# 하단 검색창, 상단 바와 같은 재질. 파란색은 "켜짐"과 "지금 값"에만 쓴다.
+CSS = b"""
+window { background: transparent; }
+#control { background: alpha(@t_bg,.97); border: 2px solid @t_line; border-radius: 13px; padding: 12px; }
+#control *, #leave * { -gtk-icon-shadow: none; text-shadow: none; }
+#control, #control * { font-family: "Noto Sans CJK KR", sans-serif; font-size: 11pt; color: @t_text; }
+#control .title { color: @t_strong; font-weight: 500; }
+#control .detail { color: @t_dim; font-size: 10pt; }
+#control .well { background: @t_well; border-radius: 10px; padding: 10px 12px; }
+#control button { background: @t_well; border: none; box-shadow: none; outline: 2px solid @t_accent; outline-offset: -2px; -gtk-outline-radius: 10px; border-radius: 10px; padding: 10px 12px; min-width: 0; min-height: 0; }
+#control button:hover { background: @t_hover; }
+#control button:active { background: @t_press; }
+#control .round { background: @t_track; border-radius: 24px; padding: 0; min-width: 48px; min-height: 48px; -gtk-outline-radius: 24px; }
+#control .round:hover { background: @t_chosen; }
+#control .round.on { background: @t_accent; }
+#control .round.on image { color: @t_on; }
+#control .round:disabled image { color: @t_faint; }
+#control .plain { background: transparent; padding: 4px 8px; border-radius: 8px; }
+#control .plain:hover { background: @t_hover; }
+#control .plain:disabled image { color: @t_faint; }
+#control .row { background: transparent; padding: 6px 8px; border-radius: 8px; }
+#control .row:hover { background: @t_hover; }
+#control .row.on label, #control .row.on image { color: @t_accent; }
+#control .bad { color: @t_warn; font-size: 10pt; }
+#control .code { color: @t_strong; font-size: 17pt; font-feature-settings: "tnum"; }
+#control scrolledwindow, #control viewport { background: transparent; border: none; }
+#control scrollbar { background: transparent; border: none; }
+#control scrollbar slider { background: @t_line; border: 3px solid transparent; border-radius: 6px; min-width: 5px; min-height: 14px; }
+#control switch { background: @t_track; border: none; border-radius: 12px; min-height: 22px; min-width: 40px; box-shadow: none; outline-color: @t_accent; }
+#control switch:checked { background: @t_accent; }
+#control switch slider { background: #ffffff; border: none; border-radius: 10px; min-width: 18px; min-height: 18px; margin: 2px; box-shadow: 0 1px 3px alpha(black,.4); }
+#control switch image { color: transparent; }
+#control entry { background: @t_field; color: @t_strong; caret-color: @t_accent; border: none; box-shadow: none; border-radius: 8px; padding: 4px 10px; min-height: 26px; }
+#control progressbar trough, #control progressbar progress { min-height: 3px; min-width: 1px; border: none; border-radius: 2px; }
+#control progressbar trough { background: @t_track; }
+#control progressbar progress { background: @t_accent; }
+#control .art { background: @t_track; border-radius: 8px; min-width: 44px; min-height: 44px; }
+#control .modes { background: @t_well; border-radius: 10px; padding: 3px; }
+#control .modes button { background: transparent; padding: 6px 4px; border-radius: 8px; }
+#control .modes button image { color: @t_dim; }
+#control .modes button:hover { background: @t_hover; }
+#control .modes button.on { background: @t_chosen; }
+#control .modes button.on image { color: @t_strong; }
+#control scale { padding: 0 10px; margin: 0; min-height: 26px; }
+#control scale trough { background: @t_track; border: none; border-radius: 4px; min-height: 8px; }
+#control scale highlight { background: @t_accent; border: none; border-radius: 4px; min-height: 8px; }
+#control scale slider { background: #ffffff; border: none; box-shadow: 0 1px 4px alpha(black,.5); border-radius: 9px; min-width: 18px; min-height: 18px; margin: -5px; }
+#control scale.off highlight { background: @t_faint; }
+tooltip { background: @t_bg; background-clip: border-box; border: 1px solid @t_line; border-radius: 9px; box-shadow: none; text-shadow: none; }
+tooltip decoration { background: transparent; border: none; box-shadow: none; }
+tooltip label { color: @t_text; font-family: "Noto Sans CJK KR", sans-serif; font-size: 10pt; padding: 1px 3px; }
+#leave { background: alpha(@t_bg,.97); border: 2px solid @t_line; border-radius: 13px; box-shadow: none; padding: 7px 16px; min-height: 0; outline: none; }
+#leave:hover { background: @t_hover; }
+#leave * { font-family: "Noto Sans CJK KR", sans-serif; font-size: 11pt; color: @t_strong; }
+#leave .key { color: @t_dim; }
+#control .note { background: @t_well; border-radius: 10px; padding: 8px 12px; }
+"""
+
+
+def show(on_ready, opened, alone=True):
+    """alone이 아니면 shell/niri-shell 안에서 도는 것이다. 만든 것들을 돌려주고, 돌리는 일은 거기서 한다."""
+    for name, version in (("Gdk", "3.0"), ("GdkPixbuf", "2.0"), ("Gtk", "3.0"), ("GtkLayerShell", "0.1")):
+        gi.require_version(name, version)
+    from gi.repository import Gdk, GdkPixbuf, Gtk, GtkLayerShell as Shell, Pango
+    import cairo
+    state = {"open": False, "reading": False, "again": False, "drag": 0.0, "cleared": (None, 0), "drawing": False, "data": {}, "timer": 0, "window": None, "full": None, "refused": False, "section": None, "asking": None, "words": {}, "waiting": {}, "looking": None, "scanned": 0, "warned": 0, "dim": 100, "lamp": 0.0}
+
+    niri_theme.dress(CSS, lambda: shine())
+    # 화면 전체를 덮는 투명한 창 하나. 패널 바깥을 누르면 접는다
+    win = Gtk.Window()
+    Shell.init_for_window(win); Shell.set_namespace(win, "niri-control"); Shell.set_layer(win, Shell.Layer.OVERLAY)
+    for edge in (Shell.Edge.TOP, Shell.Edge.BOTTOM, Shell.Edge.LEFT, Shell.Edge.RIGHT):
+        Shell.set_anchor(win, edge, True)
+    Shell.set_exclusive_zone(win, -1); Shell.set_keyboard_mode(win, Shell.KeyboardMode.EXCLUSIVE)
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+    win.set_app_paintable(True); win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, name="control", halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=TOP, margin_end=SIDE)
+    panel.set_size_request(WIDTH, -1); win.add(panel)
+
+    def css_class(widget, name, on=True):
+        (widget.get_style_context().add_class if on else widget.get_style_context().remove_class)(name)
+
+    def text(cls, **kw):
+        w = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, **kw)
+        css_class(w, cls)
+        return w
+
+    def picture(name, size=16):
+        w = Gtk.Image.new_from_icon_name(name, Gtk.IconSize.BUTTON)
+        w.set_pixel_size(size)
+        return w
+
+    def disc(icon, tip, on_click):
+        """둥근 단추. 켜져 있으면 강조색이다."""
+        b = Gtk.Button(tooltip_text=tip); b.icon = picture(icon, 20); b.add(b.icon); css_class(b, "round"); b.connect("clicked", on_click)
+        return b
+
+    def small(icon, tip, on_click):
+        b = Gtk.Button(tooltip_text=tip); b.icon = picture(icon); b.add(b.icon); css_class(b, "plain"); b.connect("clicked", on_click)
+        return b
+
+    # 칸 만들기. 둥근 단추는 한 줄에 네 개
+    discs = Gtk.Grid(column_homogeneous=True, row_spacing=10)
+    wifi = disc("network-wireless-signal-none-symbolic", "와이파이", lambda _b: unfold("wifi"))
+    blue = disc("bluetooth-active-symbolic", "블루투스", lambda _b: unfold("bluetooth"))
+    network = disc("network-wired-symbolic", "유선 네트워크", lambda _b: leave("nm-connection-editor"))
+    quiet = disc("preferences-system-notifications-symbolic", "방해금지", lambda _b: do(set_quiet, not state["data"].get("quiet")))
+    full = disc("view-fullscreen-symbolic", "", lambda _b: leave("niri", "msg", "action", "fullscreen-window", "--id", str(state["window"])))
+    shoot = disc("camera-photo-symbolic", "화면 캡처", lambda _b: snap())
+    sky = disc("weather-clear-night-symbolic", "", lambda _b: do(niri_theme.switch, not niri_theme.current()[1]))
+    paint = disc("preferences-desktop-wallpaper-symbolic", "배경화면과 테마", lambda _b: leave(WALLPAPER))
+    every = [wifi, blue, network, quiet, full, shoot, sky, *((paint,) if os.access(WALLPAPER, os.X_OK) else ())]
+
+    def lay(wanted):
+        """있는 단추만 네 개씩 채운다. 달라졌을 때만 다시 놓는다."""
+        if getattr(discs, "key", None) == wanted:
+            return
+        discs.key = wanted
+        for b in discs.get_children():
+            discs.remove(b)
+        for n, b in enumerate(wanted):
+            b.set_halign(Gtk.Align.CENTER); discs.attach(b, n % 4, n // 4, 1, 1); b.show_all()
+
+    # 와이파이와 블루투스 목록. 둘 다 같은 모양이고, 펼친 것 하나만 보인다
+    def fold(name, on_switch):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, no_show_all=True); css_class(box, "well")
+        head, box.title, box.switch, box.busy = Gtk.Box(spacing=8), text("title"), Gtk.Switch(valign=Gtk.Align.CENTER), Gtk.Spinner()
+        box.title.set_text(name)
+        head.pack_start(box.title, True, True, 0); head.pack_end(box.switch, False, False, 0); head.pack_end(box.busy, False, False, 0)
+        box.words = text("bad", wrap=True, lines=3, max_width_chars=1); box.words.set_no_show_all(True)
+        box.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        view = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=232); view.add(box.rows); box.view = view
+        box.pack_start(head, False, False, 0); box.pack_start(box.words, False, False, 0); box.pack_start(view, False, False, 0)
+        for w in (head, view):
+            w.show_all()
+        box.switch.connect("notify::active", lambda w, _p: state["drawing"] or on_switch(w.get_active()))
+        return box
+
+    def sure():
+        """맥에서 보고 있고 다른 길이 없으면, 와이파이는 한 번 더 눌러야 끊긴다."""
+        wired, w = state["data"].get("net") or (None, None)
+        if not (w and w["name"]) or wired and wired["on"] or (state["data"].get("light") or {}).get("panel") or time.monotonic() - state["warned"] < 6:
+            state["warned"] = 0
+            return True
+        state["warned"], state["words"]["wifi"] = time.monotonic(), "끊으면 다시 접속할 수 없습니다.\n그래도 끊으려면 한 번 더 누르세요."
+        GLib.idle_add(lambda: draw_fold("wifi") and False)
+        return False
+    nets = fold("와이파이", lambda on: (on or sure()) and act("wifi", None, radio.set_wifi, on))
+    gear = fold("블루투스", lambda on: act("bluetooth", None, radio.set_blue, (state["data"].get("blue") or {}).get("path"), on))
+    folds = {"wifi": nets, "bluetooth": gear}
+    secret = Gtk.Entry(visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD, no_show_all=True, secondary_icon_name="go-next-symbolic")
+    secret.connect("activate", lambda _e: send_secret()); secret.connect("icon-press", lambda *_: send_secret())
+    secret.connect("hide", lambda _e: nets.title.set_text("와이파이"))
+    nets.pack_start(secret, False, False, 0)
+    code, code_words = Gtk.Box(spacing=6, no_show_all=True), text("code")
+    yes, no = small("object-select-symbolic", "번호가 같습니다", lambda _b: agent.answer(True)), small("window-close-symbolic", "취소", lambda _b: agent.answer(False))
+    code.pack_start(code_words, True, True, 6); code.pack_end(yes, False, False, 0); code.pack_end(no, False, False, 0)
+    gear.pack_start(code, False, False, 0)
+
+    def show_code(number, answer):   # 새 기기와 번호를 맞춰 볼 때
+        code_words.set_text(number or ""); code_words.set_visible(bool(number))
+        yes.set_visible(bool(answer)); no.set_visible(bool(answer)); yes.icon.show(); no.icon.show()
+        code.set_visible(bool(number))
+    agent = radio.Agent(show_code)
+
+    def act(section, what, job, *args):
+        """시간이 걸리는 일. 하는 동안 그 줄(what)에 도는 표시가 보이고, 안 되면 까닭이 나온다."""
+        if section in state["waiting"]:
+            return
+        state["waiting"][section], state["words"][section] = what, ""
+        draw_fold(section)
+
+        def done(problem):
+            state["waiting"].pop(section, None)
+            state["words"][section] = "취소했습니다" if problem and section == "bluetooth" and agent.refused else str(problem or "")
+            if problem and problem.secret and state["section"] == "wifi":
+                ask_secret(what)
+            show_code(None, None)
+            refresh(); draw_fold(section)
+            return False
+
+        def work():
+            problem = None
+            try:
+                job(*args)
+            except radio.Failed as e:
+                problem = e
+            except (GLib.Error, KeyError, TypeError, ValueError, OSError):
+                problem = radio.Failed("바꾸지 못했습니다")
+            GLib.idle_add(done, problem)
+        threading.Thread(target=work, daemon=True).start()
+
+    def unfold(section):
+        """목록을 펼치거나 접는다. 펼쳐 둔 동안에만 둘레를 찾는다."""
+        state["section"] = None if section == state["section"] else section
+        state["asking"] = None; secret.set_text(""); secret.hide(); state["words"].clear()
+        for name, box in folds.items():
+            box.set_visible(name == state["section"])
+        state["scanned"] = 0
+        search_around(); refresh()
+
+    def search_around():
+        found = (state["data"].get("blue") or {}) if state["open"] and state["section"] == "bluetooth" else {}
+        home = found.get("path") if found.get("on") else None
+        if home != state["looking"]:
+            old, state["looking"] = state["looking"], home
+            threading.Thread(target=lambda: (old and radio.look(old, False), home and radio.look(home, True)), daemon=True).start()
+        net = (state["data"].get("net") or (None, None))[1]
+        if state["open"] and state["section"] == "wifi" and net and net["on"] and time.monotonic() - state["scanned"] > 12:
+            state["scanned"] = time.monotonic()
+            threading.Thread(target=radio.scan, args=(net["device"],), daemon=True).start()
+
+    def ask_secret(name):
+        state["asking"] = name
+        secret.set_text(""); nets.title.set_text(name); secret.show(); secret.grab_focus()   # 어느 와이파이의 암호인지 제목에 보인다
+
+    def send_secret():
+        net = (state["data"].get("net") or (None, None))[1] or {}
+        found = next((n for n in net.get("all", []) if n["name"] == state["asking"]), None)
+        if found and secret.get_text():
+            words = secret.get_text()
+            state["asking"] = None; secret.set_text(""); secret.hide()
+            act("wifi", found["name"], radio.join, net["device"], found, words)
+
+    def on_net(net, n):
+        state["asking"] = None; secret.hide()
+        if n["now"] and not sure():
+            return
+        if n["now"]:
+            act("wifi", n["name"], radio.part, net["device"])
+        elif n["saved"] or n["lock"] == "open":
+            act("wifi", n["name"], radio.join, net["device"], n)
+        elif n["lock"] == "key":
+            state["words"]["wifi"] = ""; draw_fold("wifi"); ask_secret(n["name"])
+        else:   # 회사/학교 계정은 물을 것이 많다
+            leave("nm-connection-editor")
+
+    def on_gear(d):
+        if d["on"]:
+            act("bluetooth", d["path"], radio.untie, d["path"])
+        else:
+            agent.refused = False
+            if not d["paired"]:
+                agent.register()
+            act("bluetooth", d["path"], radio.tie, d["path"], d["paired"])
+
+    def row(icon, words, on, busy, on_click, tail=None, extra=None, locked=False):
+        line, b, inside = Gtk.Box(), Gtk.Button(), Gtk.Box(spacing=9)
+        css_class(b, "row"); css_class(b, "on", on); b.connect("clicked", on_click)
+        name = Gtk.Label(label=words, xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        inside.pack_start(picture(icon), False, False, 0); inside.pack_start(name, True, True, 0)
+        if busy:
+            turning = Gtk.Spinner(); turning.start(); inside.pack_end(turning, False, False, 0)
+        elif on:
+            inside.pack_end(picture("object-select-symbolic"), False, False, 0)
+        if locked:
+            lock = picture("network-wireless-encrypted-symbolic", 12); lock.set_opacity(.55); inside.pack_end(lock, False, False, 0)
+        if tail:
+            w = text("detail"); w.set_text(tail); inside.pack_end(w, False, False, 0)
+        b.add(inside); line.pack_start(b, True, True, 0)
+        if extra:
+            line.pack_end(extra, False, False, 0)
+        return line
+
+    def draw_fold(section):
+        """목록 하나를 그린다. 바뀌었을 때만 다시 만든다."""
+        box, data, was = folds[section], state["data"], state["drawing"]
+        state["drawing"] = True
+        now = (data.get("net") or (None, None))[1] if section == "wifi" else data.get("blue")
+        doing, words, busy = state["waiting"].get(section), state["words"].get(section, ""), section in state["waiting"]
+        if now:
+            if not busy and box.switch.get_active() != now["on"]:   # 같은 값이라도 넣으면, 막 눌러 움직이는 중인 스위치가 멈춰 버린다
+                box.switch.set_active(now["on"])
+            box.switch.set_sensitive(now["there"] and not now.get("blocked") and not busy)
+            if not now["there"]:
+                words = "와이파이 칩이 멈췄습니다. 노트북을 끄고 전원선을 뺀 뒤 전원 단추를 30초 누르고 다시 켜 보세요." if section == "wifi" else "블루투스가 꺼져 있습니다"
+            elif now.get("blocked"):
+                words = "비행기 모드로 막혀 있습니다"
+        box.words.set_text(words); box.words.set_visible(bool(words))
+        looking = busy and doing is None or bool(now and now["on"] and not now["all"]) or (section == "bluetooth" and bool(state["looking"]))
+        box.busy.set_visible(looking); box.busy.start() if looking else box.busy.stop()
+        found = now["all"] if now else []
+        key = doing, [(n["name"], n.get("path"), n.get("strength", 0) // 20, n.get("lock"), n.get("now", n.get("on")), n.get("paired"), n.get("battery"), n.get("saved")) for n in found]
+        if key != getattr(box, "key", None):
+            box.key = key
+            for old in box.rows.get_children():
+                old.destroy()
+            for n in found:
+                if section == "wifi":
+                    level = "excellent" if n["strength"] > 75 else "good" if n["strength"] > 50 else "ok" if n["strength"] > 30 else "weak"
+                    line = row(f"network-wireless-signal-{level}-symbolic", n["name"], n["now"], doing == n["name"], lambda _b, n=n, now=now: on_net(now, n), locked=n["lock"] != "open")
+                else:
+                    drop = small("user-trash-symbolic", "이 기기 잊기", lambda _b, d=n, home=now["path"]: act("bluetooth", None, radio.forget, home, d["path"])) if n["paired"] and not n["on"] else None
+                    icon = n["icon"] + "-symbolic" if n["icon"] and Gtk.IconTheme.get_default().has_icon(n["icon"] + "-symbolic") else "bluetooth-active-symbolic"
+                    line = row(icon, n["name"], n["on"], doing == n["path"], lambda _b, d=n: on_gear(d), f"{n['battery']}%" if n["battery"] is not None else None, drop)
+                    if not n["paired"]:
+                        line.set_opacity(.72)   # 아직 짝짓지 않은, 둘레에 있는 기기
+                box.rows.pack_start(line, False, False, 0)
+            box.rows.show_all(); box.view.set_visible(bool(found))
+        box.rows.set_sensitive(not busy)   # 하는 동안 누른 것은 버려지므로 누를 수 없게 한다
+        state["drawing"] = was
+
+    def bar(icon, tip, on_icon, low, high):
+        """아이콘 하나와 슬라이더."""
+        box = Gtk.Box(); css_class(box, "well")
+        b = small(icon, tip, on_icon)
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 5); s.set_draw_value(False)   # 손잡이의 끝까지 잡히도록 양옆 여백은 막대 안에 둔다
+        box.pack_start(b, False, False, 0); box.pack_start(s, True, True, 0)
+        return box, b, s
+    bright, sun, lamp = bar("display-brightness-symbolic", "가장 밝게", lambda _b: lamp.set_value(100), 0, 100)
+    sound, mute, slider = bar("audio-volume-high-symbolic", "음소거", lambda _b: do(out, "pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"), 0, 100)
+
+    power, modes, mode_buttons = Gtk.Box(spacing=12), Gtk.Box(homogeneous=True), {}
+    css_class(modes, "modes")
+    for key, name in MODES:
+        b = mode_buttons[key] = Gtk.Button(tooltip_text=name); b.add(picture(f"power-profile-{key}-symbolic"))
+        b.connect("clicked", lambda _b, k: do(lambda: state.update(refused=not set_mode(k))), key)
+        modes.pack_start(b, True, True, 0)
+    battery = Gtk.Box(spacing=5, margin_end=6); battery.icon, battery.left = picture("battery-full-symbolic"), text("detail")
+    battery.pack_start(battery.icon, False, False, 0); battery.pack_start(battery.left, False, False, 0)
+    setup = small("preferences-system-symbolic", "설정", lambda _b: leave(SETTINGS))
+    power.pack_start(modes, True, True, 0); power.pack_end(setup, False, False, 0); power.pack_end(battery, False, False, 0)
+
+    # 미디어: 재생하는 것이 없어도 칸은 있다
+    song, song_words = Gtk.Box(spacing=2), Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, margin_start=8)
+    css_class(song, "well")
+    art, song_title, song_artist, song_part = picture("audio-x-generic-symbolic", 20), text("title"), text("detail"), Gtk.ProgressBar(margin_top=5, margin_end=6)
+    css_class(art, "art"); art.set_size_request(44, 44); art.set_valign(Gtk.Align.CENTER)
+    for w in (song_title, song_artist, song_part):
+        song_words.pack_start(w, False, False, 0)
+    song.pack_start(art, False, False, 0); song.pack_start(song_words, True, True, 0)
+
+    def media(command):
+        g = state["data"].get("song")
+        if g:
+            do(out, "playerctl", "-p", g["player"], command)
+    back, play, forth = (small(f"media-{icon}-symbolic", tip, lambda _b, c=command: media(c)) for icon, tip, command in (("skip-backward", "이전", "previous"), ("playback-start", "재생/일시정지", "play-pause"), ("skip-forward", "다음", "next")))
+    for b in (back, play, forth):
+        b.set_valign(Gtk.Align.CENTER); song.pack_start(b, False, False, 0)
+
+    def draw_song(g):
+        song_words.set_visible(True); song_words.set_opacity(1 if g else 0)
+        for b in (back, play, forth):
+            b.set_sensitive(bool(g))
+        song_title.set_text(g["title"] if g else ""); song_artist.set_text(g["artist"] if g else "")
+        song_artist.set_visible(bool(g and g["artist"])); song_part.set_visible(bool(g and g["part"] is not None)); song_part.set_fraction(g["part"] or 0 if g else 0)
+        song.set_tooltip_text(None if g else "재생 중인 것이 없습니다")
+        play.icon.set_from_icon_name("media-playback-pause-symbolic" if g and g["playing"] else "media-playback-start-symbolic", Gtk.IconSize.BUTTON)
+        path = g and g["art"]
+        if path != getattr(art, "path", None):
+            art.path, scale = path, art.get_scale_factor()
+            try:
+                pb = path and GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 200, 200, True)
+                side = pb and min(pb.get_width(), pb.get_height())
+                pb = pb and pb.new_subpixbuf((pb.get_width() - side) // 2, (pb.get_height() - side) // 2, side, side).scale_simple(44 * scale, 44 * scale, GdkPixbuf.InterpType.BILINEAR)
+            except GLib.Error:
+                pb = None
+            if pb:
+                art.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(pb, scale, None))
+            else:
+                art.set_from_icon_name("audio-x-generic-symbolic", Gtk.IconSize.BUTTON); art.set_pixel_size(20)
+
+    notes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    notes_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    clear = small("user-trash-symbolic", "알림 모두 지우기", lambda _b: forget()); clear.set_halign(Gtk.Align.END)
+    notes.pack_start(notes_list, False, False, 0); notes.pack_start(clear, False, False, 0)
+    for part in (discs, nets, gear, bright, sound, song, power, notes):
+        panel.pack_start(part, False, False, 0)
+
+    # 전체 화면에서 나가는 길: 보이지 않는 띠(edge)에 마우스가 닿으면 단추(pill)가 내려온다
+    def strip(name, margin):
+        w = Gtk.Window()
+        Shell.init_for_window(w); Shell.set_namespace(w, name); Shell.set_layer(w, Shell.Layer.OVERLAY); Shell.set_anchor(w, Shell.Edge.TOP, True)
+        Shell.set_margin(w, Shell.Edge.TOP, margin); Shell.set_exclusive_zone(w, -1); Shell.set_keyboard_mode(w, Shell.KeyboardMode.NONE)
+        if visual:
+            w.set_visual(visual)
+        w.set_app_paintable(True); w.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        w.connect("enter-notify-event", lambda _w, e: e.detail != Gdk.NotifyType.INFERIOR and pill_after(EDGE_WAIT, True))
+        w.connect("leave-notify-event", lambda _w, e: e.detail != Gdk.NotifyType.INFERIOR and pill_after(EDGE_STAY, False))
+        w.connect("delete-event", lambda w, _e: w.hide() or True)
+        return w
+
+    edge, pill, pill_timer, told = strip("niri-fullscreen-edge", 0), strip("niri-fullscreen-exit", 10), [0], set()
+    way_out, way_out_line = Gtk.Button(name="leave", tooltip_text="전체 화면 끝내기"), Gtk.Box(spacing=9)
+    key = Gtk.Label(label="⌘⇧F"); css_class(key, "key")
+    for w in (picture("view-restore-symbolic"), key):
+        way_out_line.pack_start(w, False, False, 0)
+    way_out.add(way_out_line); way_out.set_can_focus(False); pill.add(way_out); way_out.show_all()
+    way_out.connect("clicked", lambda _b: state["window"] is not None and do(out, "niri", "msg", "action", "unset-window-fullscreen", "--id", str(state["window"])))
+
+    def pill_after(wait, on):
+        """조금 뒤에 단추를 내리거나 올린다. 그 사이에 마우스가 돌아오면 앞의 것은 없던 일이 된다."""
+        def now():
+            pill_timer[0] = 0
+            pill.set_visible(on and bool(state["full"]))
+            return False
+        if pill_timer[0]:
+            GLib.source_remove(pill_timer[0])
+        pill_timer[0] = GLib.timeout_add(wait, now)
+        return False
+
+    def on_window(window, screen):
+        """지금 창이 바뀌었다. screen은 그 창이 전체 화면일 때 그 화면의 자리."""
+        moved, state["window"], state["full"] = screen != state["full"], window, screen
+        draw_full()
+        if not screen:
+            told.discard(window)
+            edge.hide(); pill_after(0, False)
+            return False
+        if moved:
+            d = Gdk.Display.get_default()
+            places = [(d.get_monitor(i), d.get_monitor(i).get_geometry()) for i in range(d.get_n_monitors())]
+            on = next((m for m, g in places if (g.x, g.y) == screen[:2]), None)
+            edge.hide(); pill.hide()
+            if not on:
+                return False
+            Shell.set_monitor(edge, on); Shell.set_monitor(pill, on)
+            edge.set_size_request(min(240, screen[2] // 2), EDGE); edge.show()
+        if window not in told:   # 막 전체 화면이 되었을 때 나가는 법을 잠깐 보여 준다
+            told.add(window)
+            pill.show(); pill_after(TOLD, False)
+        return False
+
+    def shine():   # 지금 모습을 그림으로, 누르면 될 모습을 말로
+        light = niri_theme.current()[1]
+        sky.icon.set_from_icon_name("weather-clear-symbolic" if light else "weather-clear-night-symbolic", Gtk.IconSize.BUTTON); sky.set_tooltip_text("어둡게" if light else "밝게")
+    shine()
+
+    def draw_full():
+        full.set_sensitive(state["window"] is not None)
+        css_class(full, "on", bool(state["full"])); full.set_tooltip_text("전체 화면 끝내기 (⌘⇧F)" if state["full"] else "지금 창을 전체 화면으로 (⌘⇧F)")
+        full.icon.set_from_icon_name("view-restore-symbolic" if state["full"] else "view-fullscreen-symbolic", Gtk.IconSize.BUTTON)
+
+    def follow():
+        while True:
+            try:
+                watch_window(lambda *news: GLib.idle_add(on_window, *news))
+            except (OSError, KeyError, TypeError, ValueError):   # niri가 바뀌어 모르는 말을 하면 이 기능만 쉰다
+                pass
+            GLib.idle_add(on_window, None, None)
+            time.sleep(5)
+
+    # 보여 주기
+    def draw(data):
+        state["data"], state["drawing"] = data, True
+        q, s, m = (data.get(k) for k in ("quiet", "sound", "modes"))
+        (n, w), b = data.get("net") or (None, None), data.get("blue")
+        lay([x for x in every if not (x is wifi and not w or x is blue and not b or x is network and not n or x is quiet and data.get("notes") is None)])
+        css_class(quiet, "on", bool(q)); quiet.set_tooltip_text("방해금지 켜짐" if q else "방해금지")
+        quiet.icon.set_from_icon_name("notifications-disabled-symbolic" if q else "preferences-system-notifications-symbolic", Gtk.IconSize.BUTTON)
+        if n:
+            css_class(network, "on", n["on"]); network.set_tooltip_text(f"유선 네트워크\n{n['detail']}")
+            network.icon.set_from_icon_name("network-wired-symbolic" if n["on"] else "network-wired-disconnected-symbolic", Gtk.IconSize.BUTTON)
+        if w:
+            level = "excellent" if w["strength"] > 75 else "good" if w["strength"] > 50 else "ok" if w["strength"] > 30 else "weak" if w["name"] else "none"
+            css_class(wifi, "on", w["on"]); wifi.set_tooltip_text("\n".join(x for x in ("와이파이", w["name"] or ("" if w["on"] else "꺼짐" if w["there"] else "응답 없음")) if x))
+            wifi.icon.set_from_icon_name(f"network-wireless-signal-{level}-symbolic" if w["on"] else "network-wireless-disabled-symbolic", Gtk.IconSize.BUTTON)
+        if b:
+            tied = [d["name"] for d in b["all"] if d["on"]]
+            css_class(blue, "on", b["on"]); blue.set_tooltip_text("\n".join(["블루투스", *(tied or ([] if b["on"] else ["꺼짐"]))]))
+            blue.icon.set_from_icon_name("bluetooth-active-symbolic" if b["on"] else "bluetooth-disabled-symbolic", Gtk.IconSize.BUTTON)
+        if state["section"] == "wifi" and not w or state["section"] == "bluetooth" and not b:   # 장치가 뽑혔다
+            unfold(state["section"])
+        elif state["section"]:
+            draw_fold(state["section"])
+        search_around()
+        light = data.get("light") or {"panel": False}
+        if light["panel"] and state["dim"] < 100:   # 노트북 앞에 앉았다. 화면이 켜졌으니 덮어 둔 것은 걷는다
+            shade(100)
+        if time.monotonic() - state["lamp"] > .8:
+            lamp.set_value(light["value"] if light["panel"] else state["dim"])
+        lamp.set_tooltip_text(f"밝기 {lamp.get_value():.0f}%")
+        sound.set_visible(bool(s))
+        if s and time.monotonic() - state["drag"] > .8:   # 끌고 있는 손잡이를 되돌려 놓지 않는다
+            slider.set_value(min(100, s["volume"])); show_volume(s["volume"])
+        if s:
+            sound.set_sensitive(s["real"])
+        modes.set_visible(bool(m)); modes.set_sensitive(not state["refused"]); modes.set_tooltip_text("이 접속에서는 바꿀 수 없습니다" if state["refused"] else None)
+        for key, b in mode_buttons.items():
+            b.set_visible(bool(m) and key in m["all"]); css_class(b, "on", bool(m) and key == m["now"])
+        draw_song(data.get("song"))
+        owner, last = state["cleared"]
+        found = [x for x in data.get("notes") or [] if owner != data.get("mako") or x["id"] > last]
+        notes.set_visible(bool(found))
+        key = [(x["id"], x["title"], x["body"]) for x in found[:SHOWN]]
+        if key != getattr(notes_list, "key", None):   # 바뀌었을 때만 다시 그린다
+            notes_list.key = key
+            for old in notes_list.get_children():
+                notes_list.remove(old)
+            for x in found[:SHOWN]:
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); css_class(box, "note")
+                for cls, words, lines in (("detail", x["app"], 1), ("title", x["title"], 1), ("detail", x["body"], 2)):
+                    if words:
+                        w = text(cls, lines=lines, wrap=lines > 1, max_width_chars=1); w.set_text(words); box.pack_start(w, False, False, 0)
+                box.show_all(); notes_list.pack_start(box, False, False, 0)
+        b = data.get("battery"); battery.set_visible(bool(b))
+        if b:
+            battery.left.set_text(f"{b['percent']}%"); battery.set_tooltip_text(b["words"])
+            battery.icon.set_from_icon_name(f"battery-level-{b['percent'] // 10 * 10}{'' if not b['charging'] else '-charged' if b['percent'] == 100 else '-charging'}-symbolic", Gtk.IconSize.BUTTON)
+        room, boxes = Gdk.Display.get_default().get_monitor(0).get_geometry().height - TOP - 10, notes_list.get_children()
+        for b in boxes:
+            b.show()
+        while len(boxes) > 1 and panel.get_preferred_height_for_width(WIDTH)[0] > room:   # 낮은 화면에서는 알림을 덜 보여 준다
+            boxes.pop().hide()
+        state["drawing"] = False
+
+    def show_volume(value):
+        off = bool((state["data"].get("sound") or {}).get("mute"))
+        css_class(slider, "off", off); slider.set_tooltip_text(f"{(state['data'].get('sound') or {}).get('name', '')} {'음소거' if off else f'{value:.0f}%'}")
+        level = "muted" if off or not value else "low" if value < 34 else "medium" if value < 67 else "high"
+        mute.icon.set_from_icon_name(f"audio-volume-{level}-symbolic", Gtk.IconSize.BUTTON)
+
+    def refresh():
+        """다른 쓰레드에서 읽고, 다 읽으면 그린다. 겹치지 않게 한 번에 하나만 돈다."""
+        if state["reading"]:
+            state["again"] = True
+            return
+        state["reading"], section, wait = True, state["section"], 4.5 if win.get_visible() else .4   # 처음 펼칠 때는 느린 프로그램을 기다리지 않는다
+
+        def done(data):
+            state["reading"] = False
+            if state["open"]:
+                draw({**state["data"], **data})   # 늦게 대답한 칸은 앞의 값을 그대로 둔다
+                if not win.get_visible():
+                    win.show(); win.set_focus(None); win.set_focus_visible(False)   # 파란 테두리는 Tab으로 옮겨 다닐 때만 보인다
+            if state["again"]:
+                state["again"] = False
+                refresh()
+
+        def work():
+            data = {}
+            try:
+                data = read_all(wait, section)
+            finally:
+                GLib.idle_add(done, data)
+        threading.Thread(target=work, daemon=True).start()
+
+    def do(what, *args):
+        """바꾸고 나서 새 값을 읽는다."""
+        def work():
+            try:
+                what(*args)
+            finally:
+                GLib.idle_add(refresh)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_slide(_s):
+        if state["drawing"]:
+            return
+        state["drag"] = time.monotonic()
+        if (state["data"].get("sound") or {}).get("mute"):   # 음소거 중에 손잡이를 움직이면 소리를 켠다
+            state["data"]["sound"]["mute"] = False
+            do(out, "pactl", "set-sink-mute", "@DEFAULT_SINK@", "0")
+        show_volume(slider.get_value())
+        send("volume", lambda value: out("pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{value:.0f}%"), slider.get_value())
+
+    # 밝기
+    shades = []
+
+    def shade(value):
+        """보이는 화면을 어둡게 한다: 모든 창 위에 검은 막을 얇게 깐다. 클릭은 막을 지나간다."""
+        state["dim"] = value
+        d = Gdk.Display.get_default()
+        if value >= 100 or len(shades) != d.get_n_monitors():
+            while shades:
+                shades.pop().destroy()
+        if value < 100 and not shades:
+            for i in range(d.get_n_monitors()):
+                w = Gtk.Window(app_paintable=True)
+                Shell.init_for_window(w); Shell.set_namespace(w, "niri-shade"); Shell.set_layer(w, Shell.Layer.OVERLAY); Shell.set_monitor(w, d.get_monitor(i))
+                for e in (Shell.Edge.TOP, Shell.Edge.BOTTOM, Shell.Edge.LEFT, Shell.Edge.RIGHT):
+                    Shell.set_anchor(w, e, True)
+                Shell.set_exclusive_zone(w, -1); Shell.set_keyboard_mode(w, Shell.KeyboardMode.NONE)
+                if visual:
+                    w.set_visual(visual)
+                w.connect("draw", paint_shade); w.connect("size-allocate", lambda w, _a: w.input_shape_combine_region(cairo.Region()))
+                w.input_shape_combine_region(cairo.Region()); w.show(); shades.append(w)
+        for w in shades:
+            w.queue_draw()
+
+    def paint_shade(_w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 1 - state["dim"] / 100); cr.paint()
+        return True
+
+    def snap():
+        """화면 캡처. 어둡게 덮은 막이 찍히지 않게 잠깐 걷는다."""
+        for w in shades:
+            w.hide()
+        leave("niri", "msg", "action", "screenshot")
+        GLib.timeout_add(1000, lambda: [w.show() for w in shades] and False)
+
+    def on_lamp(_s):
+        value = max(DARKEST, lamp.get_value())
+        lamp.set_tooltip_text(f"밝기 {lamp.get_value():.0f}%")
+        if state["drawing"]:
+            return
+        state["lamp"] = time.monotonic()
+        if (state["data"].get("light") or {}).get("panel"):
+            send("light", set_light, lamp.get_value())
+        else:
+            shade(value); send("dim", keep_dim, value)
+
+    def keep_dim(value):
+        try:
+            os.makedirs(os.path.dirname(LIGHT), exist_ok=True)
+            with open(LIGHT, "w", encoding="utf-8") as f:
+                f.write(f"{value:.0f}")
+        except OSError:
+            pass
+
+    def send(name, job, value):
+        """빠르게 끌어도 마지막 값만 보낸다."""
+        with latest_lock:
+            fresh = name not in latest
+            latest[name] = value
+        if not fresh:
+            return
+
+        def work():
+            done = None
+            while True:
+                with latest_lock:
+                    if latest[name] == done:
+                        del latest[name]
+                        return
+                    done = latest[name]
+                job(done)
+        threading.Thread(target=work, daemon=True).start()
+    latest, latest_lock = {}, threading.Lock()
+
+    def forget():
+        found = state["data"].get("notes") or []
+        state["cleared"] = state["data"].get("mako"), max((x["id"] for x in found), default=0)
+        do(mako, "DismissNotifications", GLib.Variant("(a{sv})", ({"all": GLib.Variant("b", True), "history": GLib.Variant("b", True)},)))
+
+    # 펼치기와 접기
+    def tick():
+        if state["open"]:
+            refresh()
+            return True
+        state["timer"] = 0
+        return False
+
+    def expand():
+        state["open"], state["refused"] = True, False   # 지난번에 바꾸지 못한 것도 다시 해 볼 수 있다
+        refresh()   # 다 읽은 다음에 창을 띄워, 빈 칸이 먼저 보이지 않게 한다
+        if not state["timer"]:
+            state["timer"] = GLib.timeout_add(1000, tick)
+
+    def collapse():
+        state["open"] = False
+        if state["section"]:
+            unfold(state["section"])
+        win.hide()
+
+    def leave(*command):
+        """접고 나서 실행한다. 화면 캡처에 제어센터가 찍히지 않게 조금 기다린다."""
+        collapse()
+        Gdk.Display.get_default().sync()
+        GLib.timeout_add(250, lambda: subprocess.run(command if command[0] == "niri" else ["niri", "msg", "action", "spawn", "--", *command], check=False) and False)
+
+    def toggle(*_):
+        wanted = read_wanted()
+        if state["open"] and wanted in (None, state["section"]):
+            collapse()
+        elif Gdk.Display.get_default().get_n_monitors():   # 켜진 화면이 없을 때 띄우면 멈춰 버린다
+            niri_theme.close_menus()
+            if not state["open"]:
+                expand()
+            if wanted and wanted != state["section"]:
+                unfold(wanted)
+        return True
+
+    def on_press(_w, event):
+        a = panel.get_allocation()
+        x, y = event.x, event.y
+        if event.window != win.get_window():   # 안쪽 칸을 눌렀다
+            return False
+        if a.x <= x < a.x + a.width and a.y <= y < a.y + a.height:
+            return False
+        collapse()
+        return True
+
+    def on_key(_w, event):
+        if event.keyval == Gdk.KEY_Escape:
+            if secret.get_visible():   # 암호 칸만 닫는다
+                state["asking"] = None; secret.set_text(""); secret.hide()
+            else:
+                collapse()
+            return True
+        return False
+
+    slider.connect("value-changed", on_slide); lamp.connect("value-changed", on_lamp)
+    win.connect("button-press-event", on_press); win.connect("key-press-event", on_key)
+    win.connect("delete-event", lambda *_: collapse() or True)
+    win.connect("focus-out-event", lambda *_: (win.get_visible() and collapse()) or False)   # 화면이 잠기면 접는다
+    win.get_screen().connect("monitors-changed", lambda *_: (collapse(), shade(state["dim"])) and None)
+    for sig in (signal.SIGTERM, signal.SIGINT) if alone else ():
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, Gtk.main_quit)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, toggle)
+    panel.show_all()
+    try:
+        with open(LIGHT, encoding="utf-8") as f:
+            state["dim"] = min(100, max(DARKEST, int(f.read())))
+    except (OSError, ValueError):
+        pass
+    if not screen_light_quietly():
+        shade(state["dim"])
+    draw_full(); threading.Thread(target=follow, daemon=True).start()
+    on_ready()
+    if opened:
+        toggle()
+    if not alone:
+        return locals()
+    Gtk.main()
+
+
+def wish():
+    """상단 바의 와이파이/블루투스 그림을 누르면, 어느 목록을 펼칠지 이 파일에 적고 신호를 보낸다."""
+    screen = os.path.basename(os.environ.get("WAYLAND_DISPLAY", ""))
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"niri-control-{screen}.wish")
+
+
+def read_wanted():
+    try:
+        with open(wish(), encoding="utf-8") as f:
+            wanted = f.read().strip()
+        os.remove(wish())
+    except OSError:
+        return None
+    return wanted if wanted in ("wifi", "bluetooth") else None
+
+
+def main():
+    if "--state" in sys.argv:
+        print(json.dumps(read_all(), ensure_ascii=False, indent=1))
+        return
+    if "--button" in sys.argv:
+        q = QUIET in (mako("ListModes") or ())
+        print(json.dumps({"text": "<span size='large'>󰂛</span>" if q else "<span size='large'>󰘮</span>", "tooltip": "제어센터\n방해금지가 켜져 있습니다" if q else "제어센터", "class": "quiet" if q else ""}, ensure_ascii=False))
+        return
+    for section in ("wifi", "bluetooth"):
+        if "--" + section in sys.argv:
+            with open(wish(), "w", encoding="utf-8") as f:
+                f.write(section)
+    screen = os.path.basename(os.environ.get("WAYLAND_DISPLAY", ""))   # niri가 둘 떠 있어도 서로 섞이지 않게
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"niri-control-{screen}.lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:   # 이미 떠 있으면 펼치거나 접으라고 알린다
+        if "--hidden" in sys.argv:
+            return
+        for _ in range(60):   # 막 뜨는 중이면 준비될 때까지 잠깐 기다린다
+            lock.seek(0)
+            pid = lock.read().strip()
+            if pid.isdigit():
+                try:
+                    os.kill(int(pid), signal.SIGUSR2)
+                except ProcessLookupError:
+                    pass
+                return
+            time.sleep(.05)
+        return
+    lock.truncate(0)
+
+    def ready():
+        lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
+    os.environ["GDK_BACKEND"] = "wayland"
+    show(ready, "--hidden" not in sys.argv)
+
+
+if __name__ == "__main__":
+    main()

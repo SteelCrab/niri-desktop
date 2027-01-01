@@ -1,0 +1,7 @@
+# niri_theme.py가 쓴다. 테마를 바꾸면 덮어쓴다
+background-color=#1d1e20f5
+text-color=#d9dadc
+border-color=#464749
+progress-color=over #51504f
+[urgency=critical]
+border-color=#f9a56b

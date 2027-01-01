@@ -1,0 +1,139 @@
+#!/usr/bin/python3 -I
+"""Add app icons to Waybar's native, clickable niri workspace buttons."""
+
+from collections import defaultdict
+import fcntl
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import sys
+import tempfile
+
+SHEET = Path(__file__).with_suffix(".css")
+HEADER = "/* workspace-apps가 열린 앱에 따라 이 파일을 자동으로 갱신합니다. */\n"
+ALIASES = {
+    "chrome": "google-chrome", "google-chrome": "google-chrome",
+    "google-chrome-stable": "google-chrome", "com.google.chrome": "google-chrome",
+    "ghostty": "com.mitchellh.ghostty", "com.mitchellh.ghostty": "com.mitchellh.ghostty",
+    "firecrab": "firecrab-desktop", "firecrab-desktop": "firecrab-desktop",
+}
+
+
+def app(window):
+    name = (window.get("app_id") or "").removesuffix(".desktop")
+    if not name and re.fullmatch(r"picture[ -]in[ -]picture|pip 모드|화면 속 화면", window.get("title") or "", re.I):
+        name = "google-chrome"  # Chrome leaves its native PiP app ID empty.
+    return window.get("workspace_id"), ALIASES.get(name.casefold(), name)
+
+
+def icon_resolver():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GioUnix, Gtk
+
+    theme = Gtk.IconTheme.get_default() if Gdk.Screen.get_default() else Gtk.IconTheme.new()
+
+    @lru_cache(maxsize=256)
+    def icon(name):
+        # Use the actual file so GTK scales even single-size icons to the bar.
+        if re.fullmatch(r"[\w-][\w.+-]*", name):
+            try:
+                desktop = GioUnix.DesktopAppInfo.new(name + ".desktop")
+            except TypeError:  # No matching desktop file
+                desktop = None
+            gicon = desktop and desktop.get_icon()
+            info = gicon and theme.lookup_by_gicon(gicon, 16, 0)
+            info = info or theme.lookup_icon(name, 16, 0)
+            path = info and info.get_filename()
+            if path and Path(path).is_file():
+                return f'url("{Path(path).as_uri()}")'
+        return '-gtk-icontheme("application-x-executable")'
+
+    return icon
+
+
+def stylesheet(spaces, windows, icon):
+    groups = defaultdict(dict)
+    for wid in sorted(windows):
+        space, name = windows[wid]
+        groups[space].setdefault(name.casefold(), name)
+    rules = [HEADER]
+    for space in spaces:
+        output, idx = space.get("output"), space["idx"]
+        names = groups.get(space["id"])
+        if not names or not re.fullmatch(r"[A-Za-z_][\w-]*", output or ""):
+            continue
+        # Waybar orders buttons by idx within each monitor, even for named workspaces.
+        start = 24 + (len(str(idx)) - 1) * 9
+        step = 19 if len(names) <= 4 else 16
+        images = ", ".join(icon(name) for name in names.values())
+        positions = ", ".join(f"{start + i * step}px center" for i in range(len(names)))
+        rules.append(f"""window#waybar.{output} #workspaces button:nth-child({idx}) {{
+  padding-right: {7 + len(names) * step}px;
+  background-image: {images};
+  background-repeat: no-repeat;
+  background-size: 16px 16px;
+  background-position: {positions};
+}}
+""")
+    return "".join(rules)
+
+
+def updates(events, icon):
+    spaces = windows = previous = None
+    for line in events:
+        (kind, data), = json.loads(line).items()
+        if kind == "WorkspacesChanged":
+            spaces = data["workspaces"]
+        elif kind == "WindowsChanged":
+            windows = {w["id"]: app(w) for w in data["windows"]}
+        elif kind == "WindowOpenedOrChanged" and windows is not None:
+            w = data["window"]
+            value = app(w)
+            if windows.get(w["id"]) == value:
+                continue
+            windows[w["id"]] = value
+        elif kind == "WindowClosed" and windows is not None:
+            windows.pop(data["id"], None)
+        else:
+            continue
+        if spaces is not None and windows is not None:
+            css = stylesheet(spaces, windows, icon)
+            if css != previous:
+                previous = css
+                yield css
+
+
+def publish(css):
+    # Never expose partial rules to Waybar's reload_style_on_change watcher.
+    with tempfile.TemporaryDirectory(dir=SHEET.parent) as temp:
+        sheet = Path(temp) / SHEET.name
+        sheet.touch(mode=0o600)
+        sheet.write_text(css, encoding="utf-8")
+        sheet.replace(SHEET)
+
+
+def main():
+    # Each output starts a module, but a single stream covers all outputs.
+    with open(__file__, "rb") as lock, socket.socket(socket.AF_UNIX) as sock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+        try:
+            if not os.getenv("NIRI_SOCKET"):
+                return
+            sock.connect(os.environ["NIRI_SOCKET"])
+            sock.sendall(b'"EventStream"\n')
+            with sock.makefile(encoding="utf-8") as events:
+                for css in updates(events, icon_resolver()):
+                    publish(css)
+        finally:
+            publish(HEADER)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,348 @@
+#!/usr/bin/python3 -I
+"""단축키 안내. 예시는 실제 창을 조작하거나 화면을 읽지 않고 그린다."""
+import math
+import os
+from pathlib import Path
+import sys
+
+import cairo
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+gi.require_foreign("cairo")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell as Layer
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "theme"))
+import niri_theme
+
+# 동작, 표시 이름, 기본 키, 원격 세션에서 쓸 수 있는 예비 키
+GROUPS = [
+    ("자주 쓰는 단축키", [
+        ("overview", "전체 창 한눈에 보기", "⌘ 누르고 떼기", ""),
+        ("search", "앱 검색", "⌘ D", "⌃ ⌥ D"),
+        ("controls", "제어센터", "⌘ ⇧ C", ""),
+        ("terminal", "터미널", "⌘ T", "⌃ ⌥ T"),
+        ("overlay", "기본 단축키 목록", "⌘ ⇧ /", "⌃ ⌥ K"),
+        ("close", "창 닫기", "⌘ Q", "⌃ ⌥ W"),
+        ("capture", "영역 캡처", "Print Screen", ""),
+        ("lock", "화면 잠금", "⌘ ⌥ L", ""),
+        ("quit", "로그아웃 확인", "⌘ ⇧ E", "⌃ ⌥ Q")]),
+    ("창 관리", [
+        ("focus", "옆 열로 이동", "⌘ ← / →", ""),
+        ("vertical", "위아래 창으로 이동", "⌘ ↑ / ↓", ""),
+        ("move", "열 또는 창 옮기기", "⌘ ⌃ 방향키", ""),
+        ("max", "열 너비 최대화", "⌘ F", ""),
+        ("full", "전체 화면", "⌘ ⇧ F", "⌃ ⌥ F"),
+        ("width", "너비 전환", "⌘ R", ""),
+        ("resize", "너비 줄이기 · 늘리기", "⌘ - / =", ""),
+        ("stack", "옆 열에 합치기 · 빼기", "⌘ [ / ]", ""),
+        ("tabs", "탭으로 보기", "⌘ W", ""),
+        ("float", "창 띄우기 · 되돌리기", "⌘ V", "")]),
+    ("작업공간과 모니터", [
+        ("workspace", "번호로 이동", "⌘ 1–9", ""),
+        ("send", "다른 작업공간으로 보내기", "⌘ ⌃ 1–9", ""),
+        ("workspace", "아래 · 위로 이동", "⌘ U / I", ""),
+        ("send", "아래 · 위로 보내기", "⌘ ⌃ U / I", ""),
+        ("monitor", "다른 모니터로 이동", "⌘ ⇧ 방향키", "")])]
+
+
+def draw_demo(cr, width, height, effect, progress, colors):
+    """Animate a miniature desktop from the viewer's perspective."""
+    cr.scale(width / 360, height / 210)
+    t = progress * progress * (3 - 2 * progress)
+
+    def rect(x, y, w, h, color, radius=4, opacity=1):
+        if min(w, h, opacity) <= 0:
+            return
+        r = min(radius, w / 2, h / 2)
+        cr.set_source_rgba(*(v / 255 for v in niri_theme.parts(colors[color])), opacity)
+        cr.new_sub_path()
+        for i, (cx, cy) in enumerate(((x+w-r, y+r), (x+w-r, y+h-r), (x+r, y+h-r), (x+r, y+r))):
+            cr.arc(cx, cy, r, (i-1)*math.pi/2, i*math.pi/2)
+        cr.close_path()
+        cr.fill()
+
+    def window(x, y, w, h, kind, focus=0):
+        if min(w, h) < 8:
+            return
+        rect(x, y+2, w, h, "field", 8, .25)
+        rect(x, y, w, h, "line", 8)
+        rect(x, y, w, h, "accent", 8, focus)
+        rect(x+2, y+2, w-4, h-4, "bg", 6)
+        cr.save()
+        cr.translate(x, y)
+        cr.scale(w/168, h/158)
+        for i in range(3):
+            rect(10+i*8, 9, 5, 5, "dim", 3, .75)
+        rect(46, 8, 98, 6, "track")
+        if kind == "files":
+            rect(8, 21, 38, 129, "well")
+            for i in range(5):
+                rect(13, 32+i*15, 26, 5, "accent" if not i else "line")
+            for i in range(6):
+                a, b = 56+36*(i%3), 36+49*(i//3)
+                rect(a, b-3, 12, 8, "accent", 2)
+                rect(a, b, 26, 19, "accent", 3)
+                rect(a+2, b+25, 22, 4, "line")
+        elif kind == "terminal":
+            rect(7, 20, 154, 130, "field")
+            for i, length in enumerate((80, 136, 116, 42)):
+                rect(14, 32+12*i, length, 4, "dim" if i else "accent")
+            rect(14, 84, 6, 10, "accent")
+        else:
+            rect(10, 22, 148, 59, "chosen", 5)
+            rect(113, 33, 19, 19, "accent", 10)
+            rect(13, 91, 95, 8, "text")
+            for i, length in enumerate((138, 126, 97)):
+                rect(13, 109+i*11, length, 5, "line")
+        cr.restore()
+
+    rect(0, 0, 360, 210, "track", 0)
+    rect(6, 5, 348, 14, "bg", 5)
+    rect(10+14*t*(effect in ("workspace", "send")), 8, 10, 8, "accent")
+    for i in range(4):
+        rect(299+14*i, 9, 6, 6, "text")
+    rect(94, 188, 172, 17, "bg", 7)
+    rect(100, 192, 96, 9, "track")
+    for i in range(4):
+        rect(204+i*15, 192, 9, 9, "accent" if i==0 else "dim", 3)
+
+    if effect == "overview":
+        cr.save()
+        cr.translate(68*t, 40*t)
+        cr.scale(1-.38*t, 1-.38*t)
+        window(8, 25-171*t, 344, 157, "terminal")
+        window(8, 25+171, 344, 157, "files")
+        window(8, 25, 168, 157, "files", 1)
+        window(184, 25, 168, 157, "web")
+        cr.restore()
+        return
+
+    if effect in ("vertical", "tabs"):
+        window(8, 25, 168, 157, "files")
+        if effect == "vertical":
+            window(184, 25, 168, 75, "web", 1-t)
+            window(184, 107, 168, 75, "terminal", t)
+        else:
+            window(184, 107+66*t, 168, 75*(1-t), "terminal")
+            window(184, 25+13*t, 168, 75+69*t, "web", 1)
+            rect(185, 25, 80, 9*t, "accent")
+            rect(270, 25, 80, 9*t, "dim")
+        return
+    if effect == "monitor":
+        rect(5, 46, 168, 110, "bg", 7)
+        rect(187, 46, 168, 110, "bg", 7)
+        window(10, 51, 158, 100, "files", 1-t)
+        window(192, 51, 158, 100, "web", t)
+        return
+
+    x, y, w, h, other = 8, 25, 168, 157, 184
+    if effect in ("width", "resize", "max", "full", "close"):
+        delta = {"width":60, "resize":34, "max":176, "full":192, "close":-176}[effect]*t
+        w += delta
+        other += delta
+        if effect == "full":
+            x, y, h = 8*(1-t), 25*(1-t), 157+53*t
+    if effect == "move":
+        x += 176*t
+        other -= 176*t
+    if effect == "float":
+        x, y, w, h = 8+94*t, 25+25*t, 168-16*t, 157-50*t
+    if effect == "workspace":
+        y -= 168*t
+        window(8, y+168, 344, 157, "terminal", t)
+    if effect == "send":
+        y += 185*t
+        other -= 176*t
+    if effect == "stack":
+        x += 176*t
+        h -= 82*t
+    focus = t if effect=="focus" else 0
+    window(other, y if effect=="workspace" else 25+(82*t if effect=="stack" else 0),
+           168, h if effect=="stack" else 157, "web", focus)
+    window(x, y, w, h, "files", 1-focus)
+    if effect == "terminal":
+        window(360-176*t, 25, 168, 157, "terminal", 1)
+    elif effect == "controls":
+        rect(360-122*t, 24, 116, 127, "well", 9)
+        for i in range(4):
+            rect(370-122*t+i*25, 35, 18, 18, "accent" if i==1 else "track", 10)
+        for i in range(3):
+            rect(369-122*t, 65+22*i, 98, 7, "track")
+            rect(369-122*t, 65+22*i, 70-14*i, 7, "accent")
+    elif effect == "search":
+        rect(94, 187-94*t, 172, 17+95*t, "well", 6)
+        for i in range(4):
+            rect(101, 195-94*t+22*i, 155-41*(i%2), 9, "accent" if i==0 else "dim", 3, t)
+    elif effect in ("lock", "quit", "overlay", "capture"):
+        rect(0, 0, 360, 210, "field", 0, (.96 if effect=="lock" else .58)*t)
+        if effect == "capture":
+            rect(58, 45, 240*t, 114*t, "accent", 1, .35)
+            rect(55+240*t, 42+114*t, 7, 7, "accent", 3)
+        elif effect == "lock":
+            rect(167, 78, 26, 33, "accent", 12, t)
+            rect(172, 83, 16, 23, "field", 10, t)
+            rect(159, 96, 42, 29, "accent", 4, t)
+        elif effect == "quit":
+            rect(89, 71, 182, 68, "bg", 9, t)
+            rect(119, 87, 122, 7, "text", 4, t)
+            rect(143, 111, 51, 16, "track", 4, t)
+            rect(201, 111, 51, 16, "accent", 4, t)
+        else:
+            rect(75, 40, 210, 130, "bg", 9, t)
+            for i in range(6):
+                rect(93, 57+17*i, 45, 7, "accent", 3, t)
+                rect(156, 57+17*i, 102, 7, "dim", 3, t)
+
+CSS = b"""
+#guide, #sample { background: @t_bg; border: 2px solid @t_line; border-radius: 15px; }
+#guide *, #sample * { font: 11pt "Noto Sans CJK KR", sans-serif; color: @t_text; }
+#guide list, #guide scrolledwindow, #guide viewport { background: transparent; border: none; }
+#guide button { padding: 8px 12px; background: transparent; border: none; box-shadow: none; border-radius: 9px; }
+#guide button:hover, #guide button.current { background: @t_press; }
+#guide .title, #sample .title { font-size: 12pt; font-weight: bold; color: @t_strong; }
+#guide .section { font-size: 10pt; color: @t_accent; margin: 12px 12px 5px; }
+#guide .keys, #sample .keys { padding: 2px 7px; background: @t_track; border-radius: 5px; font-size: 10pt; }
+#guide .current .keys { color: @t_on; background: @t_accent; }
+#guide .hint, #sample .hint { color: @t_dim; font-size: 9pt; }
+"""
+
+
+def run(app):
+    if app.get_windows():
+        for win in app.get_windows():
+            if win.get_name() == "guide":
+                win.present()
+        return
+    niri_theme.dress(CSS)
+    monitor = Gdk.Display.get_default().get_monitor(0)
+    room = monitor.get_geometry()
+    margin = min(32, room.width // 40)
+    width = min(420, max(320, room.width // 2))
+    preview = min(440, max(224, room.width - width - margin * 3))
+    layered = Layer.is_supported()
+
+    def styled(widget, style):
+        widget.get_style_context().add_class(style)
+        return widget
+
+    def panel(name, w, h):
+        win = Gtk.ApplicationWindow(application=app, decorated=False, title="단축키 안내", name=name)
+        win.set_size_request(w, h)
+        win.set_visual(win.get_screen().get_rgba_visual() or win.get_screen().get_system_visual())
+        if layered:
+            Layer.init_for_window(win)
+            Layer.set_namespace(win, "niri-hotkeys-" + name)
+            Layer.set_layer(win, Layer.Layer.OVERLAY)
+            Layer.set_exclusive_zone(win, -1)
+            side = Layer.Edge.LEFT if name == "guide" else Layer.Edge.RIGHT
+            Layer.set_anchor(win, side, True)
+            Layer.set_margin(win, side, margin)
+            if name == "sample":
+                Layer.set_anchor(win, Layer.Edge.BOTTOM, True)
+                Layer.set_margin(win, Layer.Edge.BOTTOM, 68)
+                Layer.set_keyboard_mode(win, Layer.KeyboardMode.NONE)
+            else:
+                Layer.set_keyboard_mode(win, Layer.KeyboardMode.ON_DEMAND)
+        return win
+
+    main = panel("guide", width, min(600, max(310, room.height - 132)))
+    pip = panel("sample", preview, -1)
+    pip.set_accept_focus(False)
+    pip.connect("realize", lambda w: w.get_window().input_shape_combine_region(cairo.Region(), 0, 0))
+    sample = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, border_width=12)
+    pip.add(sample)
+    canvas = Gtk.DrawingArea()
+    canvas.set_size_request(preview-28, round((preview-28)*210/360))
+    sample.pack_start(canvas, True, True, 0)
+    info = Gtk.Box(spacing=6)
+    title = styled(Gtk.Label(xalign=0, wrap=True), "title")
+    keys = styled(Gtk.Label(), "keys")
+    info.pack_start(title, True, True, 0)
+    info.pack_end(keys, False, False, 0)
+    sample.add(info)
+    alternate = styled(Gtk.Label(xalign=0, no_show_all=True), "hint")
+    sample.add(alternate)
+    state = {"button":None, "effect":"overview", "timer":0, "t":0, "colors":niri_theme.colours()}
+
+    def paint(widget, cr):
+        draw_demo(cr, widget.get_allocated_width(), widget.get_allocated_height(),
+                  state["effect"], state["t"], state["colors"])
+
+    canvas.connect("draw", paint)
+
+    def play(button, example):
+        if state["timer"]:
+            GLib.source_remove(state["timer"])
+        if state["button"]:
+            state["button"].get_style_context().remove_class("current")
+        styled(button, "current")
+        effect, label, combo, backup = example
+        state.update(button=button, effect=effect, t=0, colors=niri_theme.colours())
+        title.set_text(label)
+        keys.set_text(combo)
+        alternate.set_text("원격 접속 예비 키   " + backup)
+        alternate.set_visible(bool(backup))
+        pip.show_all()
+        canvas.queue_draw()
+        start = GLib.get_monotonic_time()
+
+        def frame():
+            elapsed = (GLib.get_monotonic_time()-start)/1000000
+            state["t"] = max(0, min(1, (elapsed % 1.9 - .24) / .78)) if elapsed < 3.8 else 1
+            canvas.queue_draw()
+            if elapsed >= 3.8:
+                state["timer"] = 0
+                return False
+            return True
+        state["timer"] = GLib.timeout_add(33, frame)
+
+    def close(*_):
+        if state["timer"]:
+            GLib.source_remove(state["timer"])
+            state["timer"] = 0
+        pip.destroy()
+        app.quit()
+
+    main.connect("destroy", close)
+    main.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and (w.close() or True))
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=12)
+    main.add(body)
+    header = Gtk.Box()
+    header.pack_start(styled(Gtk.Label(label="단축키 안내", xalign=0, margin_start=10), "title"), True, True, 0)
+    dismiss = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.BUTTON)
+    dismiss.set_tooltip_text("닫기 (Esc)")
+    dismiss.connect("clicked", lambda _: main.close())
+    header.pack_end(dismiss, False, False, 0)
+    body.pack_start(header, False, False, 0)
+    body.pack_start(styled(Gtk.Label(label="항목에 마우스를 올리면 동작을 보여줍니다", xalign=0,
+                                     margin_start=10), "hint"), False, False, 0)
+    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+    body.pack_start(scroll, True, True, 0)
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    scroll.add(rows)
+    for group, examples in GROUPS:
+        rows.add(styled(Gtk.Label(label=group, xalign=0), "section"))
+        for example in examples:
+            _, label, combo, _ = example
+            b = Gtk.Button()
+            b.get_accessible().set_name(label + " " + combo)
+            line = Gtk.Box(spacing=8)
+            line.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+            line.pack_end(styled(Gtk.Label(label=combo), "keys"), False, False, 0)
+            b.add(line)
+            b.connect("enter-notify-event", lambda w, _e, ex=example: play(w, ex))
+            b.connect("focus-in-event", lambda w, _e, ex=example: play(w, ex))
+            b.connect("clicked", play, example)
+            rows.add(b)
+    body.pack_end(styled(Gtk.Label(label="⌘ Super     ⌃ Ctrl     ⌥ Alt     ⇧ Shift"), "hint"), False, False, 4)
+    main.show_all()
+    main.present()
+
+
+if __name__ == "__main__":
+    app = Gtk.Application(application_id="io.github.SteelCrab.NiriHotkeys")
+    app.connect("activate", run)
+    sys.exit(app.run(sys.argv))

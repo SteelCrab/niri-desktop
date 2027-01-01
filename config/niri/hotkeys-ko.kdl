@@ -1,0 +1,30 @@
+// 단축키 안내 화면(Super+Shift+/)의 한국어 설명과 맥 키 표시.
+// 동작은 config.kdl과 같고 설명만 바꾼다. 왼쪽의 Super가 맥의 ⌘(Command)다.
+binds {
+    Mod+Shift+Slash hotkey-overlay-title="단축키 안내 보기  [ ⌘⇧/, 예비 ⌃⌥K ]" { show-hotkey-overlay; }
+    Mod+Q repeat=false hotkey-overlay-title="창 닫기  [ ⌘Q, 예비 ⌃⌥W ]" { close-window; }
+    Mod+Left  hotkey-overlay-title="왼쪽 창으로 이동  [ ⌘← ]" { focus-column-left; }
+    Mod+Right hotkey-overlay-title="오른쪽 창으로 이동  [ ⌘→ ]" { focus-column-right; }
+    Mod+Ctrl+Left  hotkey-overlay-title="창을 왼쪽으로 옮기기  [ ⌘⌃← ]" { move-column-left; }
+    Mod+Ctrl+Right hotkey-overlay-title="창을 오른쪽으로 옮기기  [ ⌘⌃→ ]" { move-column-right; }
+    Mod+Page_Down hotkey-overlay-title="아래 작업공간  [ ⌘U 또는 ⌘fn↓ ]" { focus-workspace-down; }
+    Mod+Page_Up   hotkey-overlay-title="위 작업공간  [ ⌘I 또는 ⌘fn↑ ]" { focus-workspace-up; }
+    Mod+Ctrl+Page_Down hotkey-overlay-title="창을 아래 작업공간으로  [ ⌘⌃U ]" { move-column-to-workspace-down; }
+    Mod+Ctrl+Page_Up   hotkey-overlay-title="창을 위 작업공간으로  [ ⌘⌃I ]" { move-column-to-workspace-up; }
+    Mod+R hotkey-overlay-title="창 너비 바꾸기  [ ⌘R ]" { switch-preset-column-width; }
+    Mod+F hotkey-overlay-title="창 최대화  [ ⌘F ]" { maximize-column; }
+    Mod+Shift+F repeat=false hotkey-overlay-title="전체 화면 켜기/끄기  [ ⌘⇧F, 예비 ⌃⌥F ]" { fullscreen-window; }
+    Mod+BracketLeft  hotkey-overlay-title="왼쪽 열에 합치기/빼기  [ ⌘[ ]" { consume-or-expel-window-left; }
+    Mod+BracketRight hotkey-overlay-title="오른쪽 열에 합치기/빼기  [ ⌘] ]" { consume-or-expel-window-right; }
+    Mod+V       hotkey-overlay-title="창 띄우기/타일로 되돌리기  [ ⌘V ]" { toggle-window-floating; }
+    Mod+Shift+V hotkey-overlay-title="띄운 창과 타일 창 오가기  [ ⌘⇧V ]" { switch-focus-between-floating-and-tiling; }
+    Mod hotkey-overlay-title="전체 창 한눈에 보기  [ ⌘ ]" {
+        release { toggle-overview; }
+    }
+    Print hotkey-overlay-title="화면 캡처" { screenshot; }
+    Mod+T hotkey-overlay-title="터미널 열기  [ ⌘T, 예비 ⌃⌥T ]" { spawn "ghostty"; }
+    Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색  [ ⌘D, 예비 ⌃⌥D ]" { spawn-sh "exec \"$HOME/.config/niri/search/niri-search\""; }
+    Mod+Shift+C repeat=false hotkey-overlay-title="제어센터  [ ⌘⇧C ]" { spawn-sh "exec \"$HOME/.config/niri/control/niri-control\""; }
+    Super+Alt+L hotkey-overlay-title="화면 잠금  [ ⌘⌥L ]" { spawn "swaylock"; }
+    Mod+Shift+E hotkey-overlay-title="로그아웃  [ ⌘⇧E, 예비 ⌃⌥Q ]" { quit; }
+}

@@ -1,0 +1,4 @@
+# niri-rdp: password of the user's own remote desktop. The key ring opens with the same password.
+@include common-auth
+auth optional pam_gnome_keyring.so
+@include common-account

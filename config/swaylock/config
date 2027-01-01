@@ -1,0 +1,21 @@
+# niri_theme.py가 쓴다. 테마를 바꾸면 덮어쓴다
+color=1d1e20
+font=Noto Sans CJK KR
+indicator-radius=70
+indicator-thickness=6
+inside-color=262729
+ring-color=464749
+key-hl-color=e4e0d6
+bs-hl-color=f9a56b
+text-color=f6f6f6
+line-color=00000000
+separator-color=00000000
+inside-ver-color=262729
+ring-ver-color=e4e0d6
+text-ver-color=f6f6f6
+inside-clear-color=262729
+ring-clear-color=464749
+text-clear-color=f6f6f6
+inside-wrong-color=262729
+ring-wrong-color=f38ba8
+text-wrong-color=f38ba8

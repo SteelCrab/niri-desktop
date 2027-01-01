@@ -1,0 +1,7 @@
+// 브라우저가 분리한 동영상만 띄운다. Chrome은 PiP 창의 app-id를 비워 두기도 한다.
+window-rule {
+    match app-id=r#"(?i)^(|google-chrome(-stable)?|com\.google\.Chrome|chromium(-browser)?|org\.chromium\.Chromium|firefox|org\.mozilla\.firefox)$"# title=r#"(?i)^(picture[ -]in[ -]picture|pip 모드|화면 속 화면)$"#
+    open-floating true
+    open-focused false
+    default-floating-position x=22 y=22 relative-to="bottom-right"
+}

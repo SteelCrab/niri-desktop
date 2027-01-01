@@ -1,0 +1,29 @@
+// 그놈 없이 niri만 돌릴 때 쓰는 설정.
+// 평소 설정(config.kdl)을 그대로 불러온 뒤 필요한 것만 더한다.
+// 화면(output)만은 먼저 나온 것이 이긴다. 설정 앱이 적은 화면 설정이 원격 화면을 끄거나 바꾸지 못하게 맨 앞에 둔다
+// 접속하면 niri-rdp가 맥 창 크기에 맞춰 바꾼다
+output "eDP-1" {
+    mode "1920x1080@60.015"
+    scale 1
+}
+// 모니터를 꽂아도 창이 그쪽으로 넘어가 원격에서 안 보이는 일이 없게 한다
+output "HDMI-A-1" { off; }
+output "DP-1" { off; }
+
+include "config.kdl"
+include "hotkeys-ko.kdl"
+
+debug {
+    // 노트북 뚜껑이 닫혀 있어도 화면을 켜 둔다. 원격 화면이 이 화면에서 나온다
+    keep-laptop-panel-on-when-lid-is-closed
+}
+
+// ⌘/윈도우 키를 맥이나 접속 앱이 가로챌 때 쓰는 예비 단축키
+binds {
+    Ctrl+Alt+T hotkey-overlay-title="터미널 열기 (예비)  [ ⌃⌥T ]" { spawn "ghostty"; }
+    Ctrl+Alt+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색 (예비)  [ ⌃⌥D ]" { spawn-sh "exec \"$HOME/.config/niri/search/niri-search\""; }
+    Ctrl+Alt+W hotkey-overlay-title="창 닫기 (예비)  [ ⌃⌥W ]" { close-window; }
+    Ctrl+Alt+F repeat=false hotkey-overlay-title="전체 화면 (예비)  [ ⌃⌥F ]" { fullscreen-window; }
+    Ctrl+Alt+K hotkey-overlay-title="단축키 안내 (예비)  [ ⌃⌥K ]" { show-hotkey-overlay; }
+    Ctrl+Alt+Q hotkey-overlay-title="로그아웃 (예비)  [ ⌃⌥Q ]" { quit; }
+}

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Main process of niri-desktop.service. It holds the login session on the laptop's screen, starts niri
+# in the user's own service manager, and at the end takes everything down again, so that a later
+# GNOME login finds a clean place.
+R=${XDG_RUNTIME_DIR:?Missing user runtime directory}
+unit=niri-compositor.service
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$R/bus"
+
+rm -f "$R/niri-desktop.ready"
+for v in XDG_SESSION_ID XDG_SEAT XDG_VTNR LANG LANGUAGE LC_ALL; do
+	eval "x=\${$v-}"
+	[ -z "$x" ] || printf '%s=%s\n' "$v" "$x"
+done > "$R/niri-desktop.env"
+# Chrome and other apps look at this to find the key ring where they already keep logins
+echo GNOME_DESKTOP_SESSION_ID=this-is-deprecated >> "$R/niri-desktop.env"
+
+finish() {
+	trap '' TERM HUP INT
+	rm -f "$R/niri-desktop.ready"
+	timeout 8 systemctl --user stop "$unit" || systemctl --user kill -s KILL "$unit"
+	timeout 8 systemctl --user stop 'niri-spawn-*.scope' niri-lock.service
+	timeout 8 systemctl --user start --job-mode=replace-irreversibly niri-shutdown.target
+	systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY NIRI_SOCKET XDG_SESSION_TYPE XDG_CURRENT_DESKTOP
+}
+trap 'exit 0' TERM HUP INT
+trap finish EXIT
+
+systemctl --user reset-failed "$unit" 2>/dev/null
+systemctl --user start "$unit" &
+wait $! || exit 1
+pid=$(systemctl --user show -p MainPID --value "$unit")
+[ "${pid:-0}" -gt 0 ] || exit 1
+# Tell niri-rdp where niri listens. niri has set these two before it reported "ready".
+vars=$(systemctl --user show-environment)
+{ echo "$vars" | sed -n 's/^WAYLAND_DISPLAY=//p'; echo "$vars" | sed -n 's/^NIRI_SOCKET=//p'; } > "$R/niri-desktop.tmp"
+mv "$R/niri-desktop.tmp" "$R/niri-desktop.ready"
+# until niri ends. It is not our child; and the bus may be restarted meanwhile, so do not ask systemd
+waitpid "$pid" &
+wait $!

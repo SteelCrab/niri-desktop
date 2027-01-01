@@ -1,0 +1,932 @@
+#!/usr/bin/python3 -I
+"""화면 아래에 고정된 검색창: 앱, niri 단축키, 명령어를 한 번에 찾는다.
+
+niri가 시작할 때 --bar 로 띄워 계속 떠 있다. 클릭하거나 ⌘D를 누르면 결과가 위로
+펼쳐지고, Esc나 다른 창을 클릭하면 접힌다. ⌘D는 이 파일을 한 번 더 실행하는 것이며,
+이미 떠 있는 검색창에 신호만 보낸다. 꺼져 있으면 새로 띄운다.
+오른쪽은 독이다. 아이콘을 누르면 열린 창으로 가고, 없으면 새로 연다. + 를 누르면(또는 독에서
+오른쪽 클릭) 앱 그림이 펼쳐지고, 그림을 눌러 독에 넣거나 뺀다. 독의 아이콘은 끌어서 순서를 바꾼다.
+독의 목록은 그놈 dock과 같은 것이라 어느 쪽에서 바꿔도 둘 다 바뀐다.
+앱과 단축키는 고르면 바로 실행한다. 명령어는 터미널에 써 두기만 하고,
+Enter를 눌러야 실행된다. 목록은 펼칠 때마다 새로 읽는다.
+한/영을 잘못 둔 채 쳐도 찾는다 (ekerl = 닫기, ㅗ새ㅔ = htop).
+  niri-search --bar          접힌 채로 띄우기 (이미 떠 있으면 아무것도 안 함)
+  niri-search --list          창을 열지 않고 목록만 출력
+  niri-search --find 검색어   창을 열지 않고 검색 결과만 출력
+"""
+import collections, fcntl, gettext, json, os, re, shlex, signal, subprocess, sys, threading, time
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "theme"))
+import niri_theme
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SETTINGS = os.path.join(os.path.dirname(HERE), "settings.json")
+HOME = os.path.expanduser("~")
+NIRI_DIR = os.path.join(HOME, ".config/niri")
+USED = os.path.join(HOME, ".local/state/niri-search/used.json")
+TERMINAL = "ghostty"
+ROWS = 9
+MARGIN = 8
+DOCK_ICON = 28
+CELL = 90   # 앱 고르기에서 그림 한 칸의 폭
+Item = collections.namedtuple("Item", "kind name detail icon target hay")
+
+# niri 동작 이름 -> 설명. 여기 없는 동작은 원래 이름으로 보여 준다.
+KO = {
+    "show-hotkey-overlay": "단축키 안내 보기", "toggle-overview": "전체 창 한눈에 보기",
+    "close-window": "창 닫기", "quit": "로그아웃", "power-off-monitors": "화면 끄기",
+    "focus-column-left": "왼쪽 창으로 이동", "focus-column-right": "오른쪽 창으로 이동",
+    "focus-window-down": "아래 창으로 이동", "focus-window-up": "위 창으로 이동",
+    "focus-column-first": "맨 왼쪽 창으로 이동", "focus-column-last": "맨 오른쪽 창으로 이동",
+    "move-column-left": "창을 왼쪽으로 옮기기", "move-column-right": "창을 오른쪽으로 옮기기",
+    "move-window-down": "창을 아래로 옮기기", "move-window-up": "창을 위로 옮기기",
+    "move-column-to-first": "창을 맨 왼쪽으로 옮기기", "move-column-to-last": "창을 맨 오른쪽으로 옮기기",
+    "focus-monitor-left": "왼쪽 모니터로 이동", "focus-monitor-right": "오른쪽 모니터로 이동",
+    "focus-monitor-down": "아래 모니터로 이동", "focus-monitor-up": "위 모니터로 이동",
+    "move-column-to-monitor-left": "창을 왼쪽 모니터로 옮기기", "move-column-to-monitor-right": "창을 오른쪽 모니터로 옮기기",
+    "move-column-to-monitor-down": "창을 아래 모니터로 옮기기", "move-column-to-monitor-up": "창을 위 모니터로 옮기기",
+    "focus-workspace-down": "아래 작업공간으로 이동", "focus-workspace-up": "위 작업공간으로 이동",
+    "move-column-to-workspace-down": "창을 아래 작업공간으로 옮기기", "move-column-to-workspace-up": "창을 위 작업공간으로 옮기기",
+    "move-column-to-new-workspace-below": "창을 아래 새 작업공간으로 옮기기", "move-column-to-new-workspace-above": "창을 위 새 작업공간으로 옮기기",
+    "move-workspace-down": "작업공간을 아래로 옮기기", "move-workspace-up": "작업공간을 위로 옮기기",
+    "move-workspace-to-monitor-left": "작업공간을 왼쪽 모니터로 옮기기", "move-workspace-to-monitor-right": "작업공간을 오른쪽 모니터로 옮기기",
+    "move-workspace-to-monitor-down": "작업공간을 아래 모니터로 옮기기", "move-workspace-to-monitor-up": "작업공간을 위 모니터로 옮기기",
+    "focus-workspace": "{}번 작업공간으로 이동", "move-column-to-workspace": "창을 {}번 작업공간으로 옮기기",
+    "consume-or-expel-window-left": "왼쪽 열에 합치기/빼기", "consume-or-expel-window-right": "오른쪽 열에 합치기/빼기",
+    "consume-window-into-column": "오른쪽 창을 이 열에 합치기", "expel-window-from-column": "창을 열에서 빼기",
+    "switch-preset-column-width": "창 너비 바꾸기", "switch-preset-column-width-back": "창 너비 거꾸로 바꾸기",
+    "switch-preset-window-height": "창 높이 바꾸기", "reset-window-height": "창 높이 되돌리기",
+    "maximize-column": "창 최대화", "fullscreen-window": "전체 화면", "maximize-window-to-edges": "창을 화면 끝까지 최대화",
+    "expand-column-to-available-width": "남은 너비만큼 창 넓히기", "center-column": "창을 가운데로", "center-visible-columns": "보이는 창들을 가운데로",
+    "set-column-width": "창 너비 {}", "set-window-height": "창 높이 {}",
+    "toggle-window-floating": "창 띄우기/타일로 되돌리기", "switch-focus-between-floating-and-tiling": "띄운 창과 타일 창 오가기",
+    "toggle-column-tabbed-display": "열을 탭으로 보기", "toggle-touchpad": "터치패드 켜기/끄기",
+    "set-dynamic-cast-monitor": "화면 공유에 이 모니터 보여주기", "set-dynamic-cast-window": "화면 공유에 이 창 보여주기",
+    "clear-dynamic-cast-target": "화면 공유에서 가리기", "toggle-keyboard-shortcuts-inhibit": "단축키를 앱에 넘기기 켜기/끄기",
+    "focus-panel-next": "다음 패널로 이동", "focus-panel-previous": "이전 패널로 이동",
+    "screenshot": "화면 캡처 (영역 선택)", "screenshot-screen": "화면 전체 캡처", "screenshot-window": "창 캡처",
+}
+# 바깥 프로그램을 부르는 단축키의 설명. 없으면 목록에 넣지 않는다.
+KO_SPAWN = {
+    "@DEFAULT_AUDIO_SINK@ 0.1+": "소리 키우기", "@DEFAULT_AUDIO_SINK@ 0.1-": "소리 줄이기",
+    "set-mute @DEFAULT_AUDIO_SINK@": "소리 끄기/켜기", "set-mute @DEFAULT_AUDIO_SOURCE@": "마이크 끄기/켜기",
+    "playerctl play-pause": "재생/일시정지", "playerctl stop": "재생 멈춤",
+    "playerctl previous": "이전 곡", "playerctl next": "다음 곡",
+    "set +10%": "화면 밝게", "set 10%-": "화면 어둡게",
+    "ghostty": "터미널 열기", "swaylock": "화면 잠금", "niri-control": "제어센터 (소리, 알림, 방해금지, 화면 캡처)",
+}
+SYMBOL = {"Mod": "⌘", "Super": "⌘", "Shift": "⇧", "Ctrl": "⌃", "Alt": "⌥", "Left": "←", "Right": "→",
+          "Up": "↑", "Down": "↓", "Slash": "/", "BracketLeft": "[", "BracketRight": "]", "Comma": ",",
+          "Period": ".", "Minus": "-", "Equal": "=", "Page_Down": "PgDn", "Page_Up": "PgUp",
+          "Escape": "Esc", "Print": "PrtSc", "Delete": "Del"}
+BIND = re.compile(r'^\s*([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:"[^"]*"|\S+))*)\s*\{\s*(?:release\s*\{\s*)?([a-z][a-z-]*)((?:\s+(?:"(?:[^"\\]|\\.)*"|[^\s;{}"]+))*)\s*;?\s*\}', re.M)
+
+
+
+# ---- 한글 <-> 두벌식 자판 -------------------------------------------------
+_L = "r R s e E f a q Q t T d w W c z x v g".split()
+_V = "k o i O j p u P h hk ho hl y n nj np nl b m ml l".split()
+_T = [""] + "r R rt s sw sg e f fr fa fq ft fx fv fg a q qt t T d w c z x v g".split()
+_J = dict(zip("ㄱㄲㄳㄴㄵㄶㄷㄸㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅃㅄㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ",
+              "r R rt s sw sg e E f fr fa fq ft fx fv fg a q Q qt t T d w W c z x v g".split() + _V))
+
+
+def keys(text):
+    """글자를 두벌식 자판의 영문 키로 바꾼다. 한글이 아니면 그대로 둔다."""
+    out = []
+    for ch in text:
+        n = ord(ch) - 0xAC00
+        out.append(_L[n // 588] + _V[n % 588 // 28] + _T[n % 28] if 0 <= n < 11172 else _J.get(ch, ch))
+    return "".join(out).casefold()
+
+
+def item(kind, name, detail, icon, target):
+    low = name.casefold(), detail.casefold()
+    return Item(kind, name, detail, icon, target, (*low, keys(name), keys(detail), kind))
+
+
+# ---- 목록 만들기 ----------------------------------------------------------
+def binds_only(text):
+    """설정에서 binds { ... } 안쪽만 꺼낸다."""
+    text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
+    out = []
+    for m in re.finditer(r"^binds\s*\{", text, flags=re.M):
+        depth, i, quoted = 1, m.end(), False
+        while i < len(text) and depth:
+            c = text[i]
+            if c == "\\" and quoted:
+                i += 1
+            elif c == '"':
+                quoted = not quoted
+            elif not quoted:
+                depth += (c == "{") - (c == "}")
+            i += 1
+        out.append(text[m.end():i - 1])
+    return "\n".join(out)
+
+
+def shortcuts():
+    """설정 파일의 단축키를 읽는다. 같은 동작은 한 줄로 모은다."""
+    found = {}
+    for name in ("config.kdl", "native.kdl"):
+        try:
+            text = open(os.path.join(NIRI_DIR, name), encoding="utf-8").read()
+        except OSError:
+            continue
+        for key, _props, action, rest in BIND.findall(binds_only(text)):
+            if "Scroll" in key:
+                continue
+            args = shlex.split(rest)
+            if action in ("spawn", "spawn-sh"):
+                joined = " ".join(args)
+                label = next((v for k, v in KO_SPAWN.items() if k in joined), None)
+            else:
+                label = KO.get(action, action).replace("{}", " ".join(args))
+            if label:
+                shown = found.setdefault((action, tuple(args)), (label, []))[1]
+                if not key.startswith("XF86"):
+                    shown.append("".join(SYMBOL.get(k, k) for k in key.split("+")))
+    for (action, args), (label, shown) in found.items():
+        yield item("단축키", label, "  ".join(dict.fromkeys(shown[:3])), "input-keyboard",
+                   ("niri", [action, *(["--", *args] if args else [])]))
+
+
+def korean_name(app):
+    """우분투는 앱의 한글 이름을 언어팩에 따로 둔다. 있으면 그것을 쓴다."""
+    name, domain = app.get_string("Name") or "", app.get_string("X-Ubuntu-Gettext-Domain")
+    for base in ("/usr/share/locale-langpack", "/usr/share/locale") if domain and name else ():
+        try:
+            found = gettext.translation(domain, base, ["ko"]).gettext(name)
+        except (OSError, UnicodeError):
+            continue
+        if found != name:
+            return found
+    return app.get_display_name()
+
+
+# 한글 이름이 없는 앱을 한글로도 찾게 한다: 파일 이름의 일부 -> 부르는 이름
+NICKNAMES = {"google-chrome": "크롬 구글", "com.google.chrome": "크롬 구글", "firefox": "파이어폭스 불여우", "discord": "디스코드", "ghostty": "터미널 고스티", "vlc": "브이엘씨 동영상", "mpv": "동영상",
+             "qbittorrent": "큐빗토렌트 토렌트", "libreoffice-writer": "라이터 워드 문서", "libreoffice-calc": "칼크 엑셀", "libreoffice-impress": "임프레스 파워포인트 발표", "libreoffice-draw": "드로우", "vim": "빔",
+             "podbag": "팟백", "orca-ide": "오르카", "westerm": "웨스텀", "steam": "스팀", "spotify": "스포티파이", "slack": "슬랙", "zoom": "줌", "obs": "녹화 방송", "gimp": "김프", "code": "코드"}
+
+
+def apps():
+    seen = set()
+    for app in sorted(Gio.AppInfo.get_all(), key=lambda a: (a.get_display_name().casefold(), "." in a.get_id().removesuffix(".desktop"))):
+        if not app.should_show() or not app.get_filename():
+            continue
+        name = korean_name(app)
+        if (name, app.get_commandline()) in seen:   # 크롬은 같은 것을 두 번 등록한다
+            continue
+        seen.add((name, app.get_commandline()))
+        file = app.get_id().casefold()
+        nick = next((v for k, v in NICKNAMES.items() if re.search(rf"(^|[._-]){re.escape(k)}([._-]|$)", file)), "")
+        extra = [w for w in (app.get_string("Name") or "", app.get_generic_name() or "", nick) if w and w.casefold() != name.casefold()]
+        yield item("앱", name, ", ".join(dict.fromkeys(extra)), app.get_icon(), ("app", app))
+
+
+def dock_scale():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            data = json.load(f)
+        value = data.get("dock_scale") if isinstance(data, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return min(160, max(70, round(value))) / 100
+    except (OSError, ValueError, OverflowError):
+        pass
+    return 1.0
+
+
+def pinned():
+    """그놈 dock에 고정된 앱. 그놈이 없으면 빈 목록."""
+    source = Gio.SettingsSchemaSource.get_default()
+    if not source or not source.lookup("org.gnome.shell", True):
+        return None, lambda: []
+    settings = Gio.Settings.new("org.gnome.shell")
+
+    def read():
+        known = {a.get_id(): a for a in Gio.AppInfo.get_all()}
+        return [known[i] for i in settings.get_strv("favorite-apps") if i in known and known[i].get_filename()]
+    return settings, read
+
+
+def commands():
+    about = {}
+    try:
+        out = subprocess.run(["whatis", "-s", "1,8", "-w", "*"], capture_output=True, text=True, timeout=3).stdout
+        for line in out.splitlines():
+            m = re.match(r"(\S+) \(\w+\)\s+- (.*)", line)
+            if m:
+                about.setdefault(m[1], m[2])
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    dirs = [os.path.join(HOME, d) for d in (".local/bin", ".cargo/bin", ".atuin/bin")] + os.environ.get("PATH", "").split(":")
+    names = set()
+    for d in dict.fromkeys(dirs):
+        if not d.startswith("/"):
+            continue
+        try:
+            with os.scandir(d) as entries:
+                names.update(e.name for e in entries if re.match(r"[A-Za-z0-9]", e.name)
+                             and not e.name.endswith((".old", ".previous", ".bak")) and os.access(e.path, os.X_OK) and not e.is_dir())
+        except OSError:
+            continue
+    # 설명이 있는 명령어를 먼저 보여 준다
+    for n in sorted(names, key=lambda n: (n not in about, n.casefold())):
+        yield item("명령어", n, about.get(n, ""), "utilities-terminal", ("command", n))
+
+
+# ---- 찾기 -----------------------------------------------------------------
+def score(it, token):
+    """낮을수록 잘 맞는다. 안 맞으면 None."""
+    name, detail, name_keys, detail_keys, kind = it.hay
+    if name == token:
+        return 0
+    if name.startswith(token):
+        return 2
+    if re.search(r"(?<![^\W_])" + re.escape(token), name):
+        return 3
+    if kind == "앱" and detail.startswith(token):   # 앱의 영어 이름
+        return 3
+    if token in name:
+        return 5
+    if re.search(r"(?<![^\W_])" + re.escape(token), detail):
+        return 6
+    typed = keys(token)   # 조합 중인 글자와 한/영을 잘못 둔 경우
+    if len(typed) > 1:
+        if name_keys == typed:
+            return 1
+        if name_keys.startswith(typed):
+            return 3
+        if " " + typed in name_keys:
+            return 4
+        if len(typed) > 2 and typed in name_keys:
+            return 6
+        if len(typed) > 4 and typed in name_keys.replace(" ", ""):   # 전체화면 = 전체 화면
+            return 6
+        if len(typed) > 2 and " " + typed in " " + detail_keys:
+            return 7
+    if token in detail:
+        return 8
+    return 9 if kind.startswith(token) else None
+
+
+RANK = {"앱": 0, "단축키": 1, "명령어": 2}
+
+
+def search(items, query, used):
+    tokens = query.casefold().split()
+    if not tokens:
+        first = sorted((i for i in items if used.get(ident(i))), key=lambda i: -used[ident(i)])
+        rest = [i for i in items if i.kind != "명령어" and not used.get(ident(i))]
+        return (first + rest)[:ROWS]
+    hits = []
+    for n, it in enumerate(items):
+        total = 0
+        for t in tokens:
+            s = score(it, t)
+            if s is None:
+                break
+            total += s
+        else:
+            hits.append((total * 2 + RANK[it.kind] - min(used.get(ident(it), 0), 3), len(it.name), n, it))
+    hits = [h[3] for h in sorted(hits, key=lambda h: h[:3])[:ROWS]]
+    typed = query.strip()
+    free = Item("직접 입력", typed, "터미널에 써 두기", "utilities-terminal", ("command", typed), None)
+    is_command = len(tokens) > 1 and any(i.kind == "명령어" and i.name == typed.split()[0] for i in items)
+    return [free, *hits][:ROWS] if is_command else [*hits[:ROWS - 1], free] if len(hits) < ROWS else hits
+
+
+def find_apps(items, query):
+    """독에 넣을 앱 고르기: 앱만, 개수 제한 없이."""
+    found = []
+    for n, it in enumerate(items):
+        scores = [score(it, t) for t in query.casefold().split()] if it.kind == "앱" else [None]
+        if None not in scores:
+            found.append((sum(scores), n, it))
+    return [it for _, _, it in sorted(found, key=lambda f: f[:2])]
+
+
+def ident(it):
+    return f"{it.kind}:{it.name}"
+
+
+def load_used():
+    try:
+        data = json.load(open(USED, encoding="utf-8"))
+        return {k: v for k, v in data.items() if isinstance(v, int)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def remember(it, used):
+    if it.kind == "직접 입력":   # 직접 친 내용은 남기지 않는다
+        return
+    used[ident(it)] = used.get(ident(it), 0) + 1
+    try:
+        os.makedirs(os.path.dirname(USED), mode=0o700, exist_ok=True)
+        with open(USED + ".new", "w", encoding="utf-8") as f:
+            json.dump(used, f, ensure_ascii=False)
+        os.replace(USED + ".new", USED)
+    except OSError:
+        pass
+
+
+# ---- 실행 -----------------------------------------------------------------
+def niri(*args):
+    subprocess.run(["niri", "msg", "action", *args], check=False)
+
+
+def windows_of(app):
+    """이 앱의 열린 창들. 최근에 쓴 창이 앞에 온다."""
+    command = shlex.split(app.get_commandline() or "") or [""]
+    names = {(app.get_id() or "").removesuffix(".desktop"), app.get_startup_wm_class() or "", os.path.basename(command[0])}
+    names = {n.casefold() for n in names if n}
+    try:
+        out = subprocess.run(["niri", "msg", "--json", "windows"], capture_output=True, timeout=3, check=True).stdout
+        found = [w for w in json.loads(out) if (w.get("app_id") or "").casefold() in names]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+    def last_used(w):
+        t = w.get("focus_timestamp") or {}
+        return t.get("secs", 0), t.get("nanos", 0)
+    return sorted(found, key=last_used, reverse=True)
+
+
+def open_or_focus(app):
+    """dock 아이콘: 열려 있으면 그 창으로, 이미 그 창이면 같은 앱의 다음 창으로, 없으면 새로 연다."""
+    found = windows_of(app)
+    if not found:
+        run(("app", app))
+    else:
+        niri("focus-window", "--id", str((found[-1] if found[0].get("is_focused") else found[0])["id"]))
+
+
+def run(target):
+    kind, what = target
+    if kind == "niri":
+        niri(*what)
+    elif kind == "command":
+        zsh = os.path.join(HERE, "zsh")
+        niri("spawn", "--", TERMINAL, "-e", "env", f"ZDOTDIR={zsh}", f"NIRI_SEARCH_COMMAND={what}", "zsh", "-i")
+    elif what.get_boolean("Terminal"):
+        argv = [a for a in shlex.split(what.get_commandline() or "") if not re.fullmatch(r"%[a-zA-Z]", a)]
+        niri("spawn", "--", TERMINAL, "-e", *argv)
+    else:
+        name = what.get_id() or ""
+        # "gio launch" ends before such an app has got the message, and a cold start then shows nothing
+        if what.get_boolean("DBusActivatable") and name.endswith(".desktop"):
+            niri("spawn", "--", "gapplication", "launch", name[:-len(".desktop")])
+        else:
+            niri("spawn", "--", "gio", "launch", what.get_filename())
+
+
+# ---- 창 --------------------------------------------------------------------
+CSS = b"""
+window { background: transparent; }
+#search { background: alpha(@t_bg,.96); border: 2px solid @t_line; border-radius: 13px; padding: 5px; }
+#search.open { border-color: @t_accent; }
+#search * { font-family: "Noto Sans CJK KR", sans-serif; font-size: 12.5pt; color: @t_text; }
+#search list { background: transparent; }
+#search row { padding: 5px 10px; border-radius: 8px; background: transparent; }
+#search row:selected { background: @t_press; }
+#search row:selected .name { color: @t_strong; }
+#search .detail { color: @t_dim; font-size: 10.5pt; }
+#search row:selected .detail { color: @t_text; }
+#search button { background: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 2px 5px; min-width: 0; min-height: 0; }
+#search button:hover { background: @t_press; }
+#search button:active { background: @t_press; }
+#dock { margin-left: 6px; }
+#dock button image { -gtk-icon-shadow: none; }
+#dock.edit button:hover { background: alpha(@t_bad,.3); }
+#dock button.dragged { opacity: .35; }
+#search button.guide { color: @t_dim; padding: 4px 7px; transition: padding 140ms, background 140ms; }
+#search button.guide image { color: inherit; }
+#search button.guide:hover { color: @t_accent; padding-top: 2px; padding-bottom: 6px; }
+#search button.more { color: @t_faint; }
+#search button.more:hover, #search button.more.on { color: @t_accent; }
+#search button.more image { color: inherit; }
+#search flowbox { background: transparent; }
+#search flowboxchild { background: transparent; border: 2px solid transparent; border-radius: 10px; padding: 6px 2px 4px; }
+#search flowboxchild:hover { background: @t_hover; }
+#search flowboxchild.pinned { background: @t_press; border-color: @t_accent; }
+#search flowboxchild label { font-size: 9.5pt; color: @t_dim; }
+#search flowboxchild.pinned label { color: @t_strong; }
+#search scrolledwindow { border: none; background: transparent; margin-bottom: 5px; }
+#search #dock-view { margin-bottom: 0; }
+#search #dock-view viewport { background: transparent; }
+#search entry { background: @t_field; color: @t_strong; caret-color: @t_accent; border: none; box-shadow: none; border-radius: 8px; padding: 4px 10px; min-height: 26px; }
+#search list { margin-bottom: 5px; }
+tooltip { background: @t_bg; background-clip: border-box; border: 1px solid @t_line; border-radius: 9px; box-shadow: none; text-shadow: none; }
+tooltip decoration { background: transparent; border: none; box-shadow: none; }
+tooltip label { color: @t_text; font-family: "Noto Sans CJK KR", sans-serif; font-size: 10pt; padding: 1px 3px; }
+"""
+
+
+def show_bar(on_ready, opened, alone=True):
+    """alone이 아니면 shell/niri-shell 안에서 도는 것이다. 만든 것들을 돌려주고, 돌리는 일은 거기서 한다."""
+    for name, version in (("Gdk", "3.0"), ("Gtk", "3.0"), ("GtkLayerShell", "0.1")):
+        gi.require_version(name, version)
+    from gi.repository import Gdk, Gtk, GtkLayerShell as Shell, Pango
+    import cairo
+    items, used = [], load_used()
+    state = {"open": False, "preedit": "", "loading": False, "edit": False, "width": 860}
+
+    niri_theme.dress(CSS)
+    theme = Gtk.IconTheme.get_default()
+    win = Gtk.Window(resizable=False)
+    Shell.init_for_window(win); Shell.set_namespace(win, "niri-search"); Shell.set_layer(win, Shell.Layer.TOP)
+    Shell.set_anchor(win, Shell.Edge.BOTTOM, True); Shell.set_margin(win, Shell.Edge.BOTTOM, MARGIN)
+    Shell.set_keyboard_mode(win, Shell.KeyboardMode.NONE)   # 로그인하자마자 키보드를 가져가지 않는다
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, name="search")
+    rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, can_focus=False, activate_on_single_click=True, no_show_all=True)
+    entry = Gtk.Entry(placeholder_text="⌘D")
+    entry.set_width_chars(4)
+    entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
+    panel.pack_start(rows, True, True, 0)
+    # 독에 넣을 앱 고르기: 앱 그림이 모두 나오고, 독에 있는 것은 테두리가 있다
+    grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, can_focus=False, homogeneous=True, activate_on_single_click=True, valign=Gtk.Align.START)
+    shelf = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, no_show_all=True, can_focus=False)
+    shelf.add(grid); grid.show(); panel.pack_start(shelf, True, True, 0)
+    dock, line = Gtk.Box(name="dock"), Gtk.Box()
+    dock_view = Gtk.ScrolledWindow(name="dock-view", vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                   propagate_natural_width=True, can_focus=False)
+    dock_view.add(dock)
+    more = Gtk.Button(relief=Gtk.ReliefStyle.NONE, can_focus=False, tooltip_text="독에 추가", no_show_all=True)
+    more_icon = Gtk.Image.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
+    more.add(more_icon); more_icon.show(); more.get_style_context().add_class("more")
+    line.pack_start(entry, True, True, 0); line.pack_end(more, False, False, 0); line.pack_end(dock_view, False, False, 0)
+    guide = Gtk.Button(relief=Gtk.ReliefStyle.NONE, can_focus=False, tooltip_text="단축키 안내")
+    guide.get_style_context().add_class("guide")
+    guide.get_accessible().set_name("단축키 안내")
+    guide.add(Gtk.Image.new_from_icon_name("input-keyboard-symbolic", Gtk.IconSize.BUTTON))
+    line.pack_end(guide, False, False, 0)
+    panel.pack_end(line, False, False, 0); win.add(panel)
+    favorites, read_pinned = pinned()
+    dock_style = Gtk.CssProvider()
+    Gtk.StyleContext.add_provider_for_screen(win.get_screen(), dock_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+    # ⌘D로 열면 키보드를 독점하므로 바깥 클릭을 알 수 없다. 그동안만 뒤에 투명한 판을 깔아 알아챈다
+    outside = Gtk.Window()
+    Shell.init_for_window(outside); Shell.set_namespace(outside, "niri-search-outside"); Shell.set_layer(outside, Shell.Layer.OVERLAY)
+    for edge in (Shell.Edge.TOP, Shell.Edge.BOTTOM, Shell.Edge.LEFT, Shell.Edge.RIGHT):
+        Shell.set_anchor(outside, edge, True)
+    Shell.set_exclusive_zone(outside, -1); Shell.set_keyboard_mode(outside, Shell.KeyboardMode.NONE)
+    if visual:
+        outside.set_visual(visual)
+    outside.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+
+    def cut_hole(*_):   # 투명한 판은 검색창보다 앞에 놓인다. 검색창 자리는 뚫어서 결과를 누를 수 있게 한다
+        board, bar = outside.get_allocation(), win.get_allocation()
+        area = cairo.Region(cairo.RectangleInt(0, 0, board.width, board.height))
+        area.subtract(cairo.RectangleInt((board.width - bar.width) // 2, board.height - MARGIN - bar.height, bar.width + 1, bar.height))
+        outside.input_shape_combine_region(area); outside.queue_draw()
+
+    def fit(*_):   # 화면 크기나 독 배율이 바뀌면 폭을 맞춘다
+        display, surface = Gdk.Display.get_default(), win.get_window()
+        monitor = display.get_monitor_at_window(surface) if surface else display.get_monitor(0)
+        if monitor:
+            scale = state["scale"]
+            state["width"] = min(round(860 * scale), max(120, monitor.get_geometry().width - 40))
+            panel.set_size_request(state["width"], -1)
+            columns = max(3, (state["width"] - 20) // CELL)
+            grid.set_min_children_per_line(columns); grid.set_max_children_per_line(columns)
+            tall = max(60, min(340, monitor.get_geometry().height - 200))
+            shelf.set_min_content_height(tall); shelf.set_max_content_height(tall)
+            resize_icons()
+
+    def resize_icons():
+        buttons = dock.get_children()
+        scale, width = state["scale"], state["width"]
+        room = max(1, width - min(round(254 * scale), max(width // 3, round(145 * scale))))
+        # 아이콘이 아주 많아도 검색창을 밀어내지 않도록 독만 가로로 스크롤한다.
+        dock_view.set_max_content_width(room)
+        size = max(16, min(round(DOCK_ICON * scale), room // (len(buttons) + 1) - 12))
+        for button in buttons:
+            button.get_child().set_pixel_size(size)
+
+    def resize_dock(*_):
+        scale = dock_scale()
+        if scale == state.get("scale"):
+            return
+        state["scale"] = scale
+        dock_style.load_from_data(f"""
+            #search {{ padding: {round(5 * scale)}px; border-radius: {round(13 * scale)}px; }}
+            #search entry {{ font-size: {12.5 * scale:.2f}pt; min-height: {round(26 * scale)}px;
+                padding: {round(4 * scale)}px {round(10 * scale)}px; }}
+        """.encode())
+        for icon in (guide.get_child(), more_icon):
+            icon.set_pixel_size(round(16 * scale))
+        fit()
+
+    def reserve_space(_win, allocation):
+        # 펼친 검색 결과는 가리지 않고, 접힌 독의 높이 변화만 작업 영역에 반영한다.
+        if not rows.get_visible() and not shelf.get_visible() and Shell.get_exclusive_zone(win) != allocation.height:
+            Shell.set_exclusive_zone(win, allocation.height)
+
+    def label(text, cls, **kw):
+        w = Gtk.Label(label=text, xalign=0, ellipsize=Pango.EllipsizeMode.END, **kw)
+        w.get_style_context().add_class(cls)
+        return w
+
+    def picture(icon, size):
+        icon = icon if isinstance(icon, Gio.Icon) else Gio.ThemedIcon.new(icon or "application-x-executable")
+        if not theme.lookup_by_gicon(icon, size, 0):   # 그림 파일이 없는 앱은 깨진 그림 대신 일반 그림
+            icon = Gio.ThemedIcon.new("application-x-executable")
+        image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.LARGE_TOOLBAR)
+        image.set_pixel_size(size)
+        return image
+
+    def fill_dock(*_):
+        if state.get("dragged"):   # 끄는 중에는 다시 그리지 않는다. 놓으면 다시 그린다
+            return
+        if state.get("hover"):   # 마우스 아래의 단추가 없어지면 '떠났다'는 소식이 오지 않는다
+            state["hover"] = False
+            GLib.timeout_add(150, rest)
+        for old in dock.get_children():
+            old.destroy()
+        found = read_pinned()
+        for app in found:
+            button = Gtk.Button(relief=Gtk.ReliefStyle.NONE, can_focus=False, tooltip_text=korean_name(app))
+            button.app = app
+            button.add(picture(app.get_icon(), DOCK_ICON)); button.show_all()
+            button.connect("clicked", on_dock, app); button.connect("button-press-event", on_dock_press)
+            button.connect("enter-notify-event", on_dock_hover); button.connect("leave-notify-event", on_dock_leave); button.connect("button-release-event", undrag)
+            button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, DRAG, Gdk.DragAction.MOVE)
+            button.connect("drag-begin", on_drag_begin); button.connect("drag-end", on_drag_end)
+            dock.pack_start(button, False, False, 0)
+        resize_icons()
+
+    # 독의 아이콘 끌기: 지나가는 자리로 바로 옮겨 보이고, 놓으면 그 순서를 저장한다
+    DRAG = [Gtk.TargetEntry.new("niri-dock", Gtk.TargetFlags.SAME_APP, 0)]
+    dock.drag_dest_set(Gtk.DestDefaults.DROP, DRAG, Gdk.DragAction.MOVE)
+
+    def on_drag_begin(button, context):
+        state["dragged"] = button
+        button.get_style_context().add_class("dragged")
+        Gtk.drag_set_icon_gicon(context, button.app.get_icon() or Gio.ThemedIcon.new("application-x-executable"), 0, 0)
+
+    def on_drag_motion(_w, context, x, _y, when):
+        moving = state.get("dragged")
+        if not moving:
+            return False
+        others = [b for b in dock.get_children() if b is not moving]
+        left = dock.get_allocation().x
+        at = sum(x > b.get_allocation().x - left + b.get_allocation().width / 2 for b in others)
+        if dock.get_children().index(moving) != at:
+            dock.reorder_child(moving, at)
+        Gdk.drag_status(context, Gdk.DragAction.MOVE, when)
+        return True
+
+    def on_drag_end(_button, _context):
+        state["dragged"] = None
+        keep = favorites.get_strv("favorite-apps")
+        order = [i for i in (b.app.get_id() for b in dock.get_children()) if i in keep]   # 끄는 사이에 빠진 앱은 되살리지 않는다
+        # 지금 없는 앱(지웠거나 다른 세션에만 있는 앱)은 있던 자리에 그대로 둔다
+        shown = iter(order)
+        write_dock([next(shown) if i in order else i for i in keep])
+        GLib.idle_add(lambda: fill_dock() and False)
+
+    def write_dock(names):
+        names = list(dict.fromkeys(names))
+        if names != favorites.get_strv("favorite-apps"):
+            favorites.set_strv("favorite-apps", names)
+
+    def pin(app):   # 독에 없으면 맨 끝에 넣고, 있으면 뺀다
+        names, name = favorites.get_strv("favorite-apps"), app.get_id()
+        write_dock([n for n in names if n != name] if name in names else [*names, name])
+
+    def on_dock_hover(*_):
+        # 누를 때 키보드가 함께 넘어오면 끌기가 시작되지 않는다(niri는 마지막 입력의 번호를 보는데 GTK가 키보드 쪽 번호를 준다).
+        # 독을 누르는 데에는 키보드가 필요 없으므로, 마우스가 독 위에 있는 동안에는 받지 않는다
+        state["hover"] = True
+        if not state["open"]:
+            Shell.set_keyboard_mode(win, Shell.KeyboardMode.NONE)
+        return False
+
+    def on_dock_leave(*_):
+        state["hover"] = False
+        rest()
+        return False
+
+    def undrag(*_):   # 시작하지 못한 끌기를 치운다. 정말 끌었을 때에는 단추를 떼는 소식이 여기로 오지 않는다
+        if state.get("dragged"):
+            state["dragged"] = None
+            GLib.idle_add(lambda: fill_dock() and False)
+        return False
+
+    def on_dock_press(_b, event):
+        undrag()
+        if event.button == 3:
+            edit()
+            return True
+        return False
+
+    def edit(*_):   # 독에 넣을 앱 고르기를 열거나 닫는다
+        if state["edit"]:
+            return give_back()
+        state["edit"] = True
+        undrag()
+        win.set_focus(None); state["preedit"] = ""; entry.set_text(""); entry.grab_focus()   # 초점을 잃어야 입력기가 조합하던 글자를 버린다
+        dock.get_style_context().add_class("edit"); more.get_style_context().add_class("on")
+        more_icon.set_from_icon_name("object-select-symbolic", Gtk.IconSize.BUTTON); more.set_tooltip_text("닫기")
+        if state["open"]:
+            refresh()
+        else:
+            toggle()
+
+    def show_apps(query):
+        had = {c.app.get_id(): c for c in grid.get_children()}
+        names = set(favorites.get_strv("favorite-apps"))
+        found = find_apps(items, query)
+        for old in grid.get_children():
+            grid.remove(old)
+        for it in found:
+            app = it.target[1]
+            cell = had.get(app.get_id())
+            if not cell:
+                cell, box = Gtk.FlowBoxChild(can_focus=False, tooltip_text=it.name), Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                box.pack_start(picture(it.icon, 36), False, False, 0)
+                name = Gtk.Label(label=it.name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1)
+                box.pack_start(name, False, False, 0)
+                cell.app = app; cell.add(box); cell.show_all()
+            grid.add(cell)
+            look = cell.get_style_context()
+            look.add_class("pinned") if app.get_id() in names else look.remove_class("pinned")
+        shelf.show()
+
+    def on_cell(_g, cell):
+        pin(cell.app)
+
+    def on_favorites(*_):
+        fill_dock()
+        if state["edit"]:
+            names = set(favorites.get_strv("favorite-apps"))
+            for cell in grid.get_children():
+                look = cell.get_style_context()
+                look.add_class("pinned") if cell.app.get_id() in names else look.remove_class("pinned")
+
+    def on_dock(_b, app):
+        if state["edit"]:   # 고르는 중에는 누르면 빠진다. 빠지면 옆 아이콘이 그 자리로 오므로 두 번 누름은 한 번으로 본다
+            now = GLib.get_monotonic_time()
+            if now - state.get("removed", 0) > 450000:
+                state["removed"] = now
+                pin(app)
+            return
+        give_back()
+        Gdk.Display.get_default().sync()
+        GLib.timeout_add(60, lambda: open_or_focus(app) and False)
+
+    def refresh(*_):
+        for old in rows.get_children():
+            rows.remove(old)
+        if not state["open"]:
+            return
+        at, text = entry.get_position(), entry.get_text()
+        query = text[:at] + state["preedit"] + text[at:]
+        if state["edit"]:
+            rows.hide()
+            return show_apps(query)
+        found = search(items, query, used)
+        for it in reversed(found):   # 가장 잘 맞는 것을 입력칸 바로 위에 둔다
+            row, box = Gtk.ListBoxRow(can_focus=False), Gtk.Box(spacing=10)
+            box.pack_start(picture(it.icon, 22), False, False, 0)
+            box.pack_start(label(it.name, "name"), False, False, 0)
+            if it.kind in ("단축키", "명령어"):   # 누를 키나 명령어의 뜻. 앱은 그림과 이름이면 충분하다
+                box.pack_start(label(it.detail, "detail"), True, True, 0)
+            row.item = it; row.add(box); row.show_all(); rows.add(row)
+        rows.set_visible(bool(found))
+        last = rows.get_row_at_index(len(found) - 1) if found else None
+        if last:
+            rows.select_row(last)
+
+    def load():   # 새로 설치한 앱도 나오게 목록을 다시 읽는다. 읽는 동안에는 이전 목록을 쓴다
+        if state["loading"]:
+            return
+        state["loading"] = True
+
+        def done(new):
+            state["loading"] = False
+            if new:
+                items[:] = new
+                if state["open"]:
+                    old = rows.get_selected_row()
+                    moved = old and old.get_index() != len(rows.get_children()) - 1
+                    refresh()
+                    for row in rows.get_children() if moved and not state["edit"] else ():   # 화살표로 고르던 줄을 그대로 둔다
+                        if row.item[:3] == old.item[:3]:
+                            rows.select_row(row)
+
+        def work():
+            new = []
+            try:
+                new = [*apps(), *shortcuts(), *commands()]
+            finally:
+                GLib.idle_add(done, new)
+        threading.Thread(target=work, daemon=True).start()
+
+    def expand():
+        if state["open"]:
+            return
+        state["open"] = True
+        panel.get_style_context().add_class("open")
+        entry.grab_focus()
+        refresh(); load()
+
+    def collapse():
+        if state["open"]:
+            give_back()
+
+    def give_back():   # 접고, 키보드를 원래 창에 돌려준다
+        state.update(open=False, preedit="", edit=False)
+        shelf.hide(); dock.get_style_context().remove_class("edit"); more.get_style_context().remove_class("on")
+        more_icon.set_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON); more.set_tooltip_text("독에 추가")
+        panel.get_style_context().remove_class("open")
+        entry.reset_im_context(); entry.set_text("")
+        refresh(); rows.hide(); outside.hide()
+        Shell.set_layer(win, Shell.Layer.TOP)
+        Shell.set_keyboard_mode(win, Shell.KeyboardMode.NONE)
+        GLib.timeout_add(150, rest)
+
+    def rest():
+        if not state["open"] and not state.get("hover"):
+            Shell.set_keyboard_mode(win, Shell.KeyboardMode.ON_DEMAND)   # 클릭하면 다시 받을 수 있게
+        return False
+
+    def on_other_monitor():   # 지금 쓰는 모니터가 검색창이 있는 모니터와 다른가
+        if Gdk.Display.get_default().get_n_monitors() < 2:
+            return False
+        try:
+            ask = lambda what: json.loads(subprocess.run(["niri", "msg", "--json", what], capture_output=True, timeout=1, check=True).stdout)
+            here = ask("focused-output")["name"]
+            return any(x["namespace"] == "niri-search" and x["output"] != here for x in ask("layers"))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return False
+
+    def hold():   # 키보드를 확실히 받는다
+        Shell.set_layer(win, Shell.Layer.OVERLAY)   # 전체 화면 창 위에도 보이게
+        Shell.set_keyboard_mode(win, Shell.KeyboardMode.EXCLUSIVE)
+        outside.show()
+
+    def toggle(*_):   # ⌘D
+        if state["open"]:
+            collapse()
+        elif Gdk.Display.get_default().get_n_monitors():
+            niri_theme.close_menus()
+            move = on_other_monitor()
+            if move:   # 새로 붙이면 niri가 지금 쓰는 모니터에 놓는다
+                win.hide()
+            hold()
+            if move:
+                win.show()
+            Shell.try_force_commit(win)   # 전체 화면 창에 가려 있는 동안에는 화면 갱신이 멈춰 있어, 이것 없이는 바뀌지 않는다
+            expand()
+        return True
+
+    def choose(row):
+        if not row:
+            return
+        it = row.item
+        collapse()
+        Gdk.Display.get_default().sync()
+        remember(it, used)
+        GLib.timeout_add(60, lambda: run(it.target) and False)   # '창 닫기' 같은 동작이 원래 쓰던 창에 가게
+
+    def on_key(_w, event):
+        step = {Gdk.KEY_Up: -1, Gdk.KEY_Down: 1, Gdk.KEY_ISO_Left_Tab: 1, Gdk.KEY_Tab: -1}.get(event.keyval)
+        if event.keyval == Gdk.KEY_Escape:
+            give_back()
+        elif step and rows.get_selected_row():
+            n = len(rows.get_children())
+            rows.select_row(rows.get_row_at_index((rows.get_selected_row().get_index() + step) % n))
+        else:
+            return False
+        return True
+
+    def on_preedit(_e, text):
+        state["preedit"] = text
+        on_changed()
+
+    def on_click(*_):   # 아이콘을 눌러도 키보드가 오므로, 키보드가 온 것만으로는 펼치지 않는다
+        expand()
+
+        def check():   # 옮기기와 누르기가 한꺼번에 도착하면 niri가 키보드를 주지 않을 때가 있다
+            if state["open"] and not win.has_toplevel_focus():
+                hold()
+            return False
+        GLib.timeout_add(150, check)
+        return False
+
+    def on_changed(*_):
+        if entry.get_text() or state["preedit"]:
+            expand()
+        refresh()
+
+    def open_guide(_button):
+        collapse()
+        niri("spawn", "--", os.path.join(NIRI_DIR, "settings/niri-hotkeys"))
+
+    guide.connect("clicked", open_guide)
+
+    def on_focus_out(*_):
+        collapse()
+        return False
+
+    def on_outside(*_):
+        collapse()
+        return True
+
+    # 모니터를 꽂거나 빼면 gtk-layer-shell이 창을 숨겼다가 다시 띄운다. 그때 저절로 키보드를 받지 않게 한다
+    def on_hide(*_):
+        collapse()
+        state["hover"] = False
+        Shell.set_keyboard_mode(win, Shell.KeyboardMode.NONE)
+
+    def on_map(*_):
+        GLib.timeout_add(300, lambda: fit() or rest())
+
+    entry.connect("changed", on_changed); entry.connect("button-press-event", on_click); entry.connect("preedit-changed", on_preedit)
+    entry.connect("activate", lambda _e: choose(rows.get_selected_row()))
+    rows.connect("row-activated", lambda _l, row: choose(row))
+    win.connect("key-press-event", on_key); win.connect("hide", on_hide); win.connect("map", on_map)
+    win.connect("focus-out-event", on_focus_out)
+    win.connect("size-allocate", cut_hole); outside.connect("size-allocate", cut_hole)
+    outside.connect("button-press-event", on_outside); outside.connect("delete-event", on_outside)
+    win.get_screen().connect("monitors-changed", fit); win.get_screen().connect("size-changed", fit)
+    for sig in (signal.SIGTERM, signal.SIGINT) if alone else ():
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, Gtk.main_quit)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, toggle)
+
+    # 설정 앱은 임시 파일을 완성한 뒤 settings.json으로 교체한다.
+    watch = Gio.File.new_for_path(SETTINGS).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    watch.set_rate_limit(20)
+    watch.connect("changed", resize_dock)
+    win.connect("destroy", lambda *_: watch.cancel())
+    win.connect("size-allocate", reserve_space)
+    resize_dock(); fill_dock(); panel.show_all()
+    if favorites:
+        more.show(); more.connect("clicked", edit); grid.connect("child-activated", on_cell)
+        dock.connect("drag-motion", on_drag_motion)
+        favorites.connect("changed::favorite-apps", on_favorites)
+    # 접힌 높이만큼만 자리를 차지한다. 펼친 목록은 다른 창 위에 겹쳐 뜨고, 창들은 움직이지 않는다
+    # (아래 여백은 niri가 알아서 더한다)
+    Shell.set_exclusive_zone(win, panel.get_preferred_height()[1])
+
+    def start():
+        if not Gdk.Display.get_default().get_n_monitors():   # 켜진 화면이 없을 때 띄우면 멈춰 버린다
+            return True
+        win.show(); entry.grab_focus()
+        load(); on_ready()
+        if opened:
+            toggle()
+        return False
+    if start():
+        GLib.timeout_add(1000, start)
+    if not alone:
+        return locals()
+    Gtk.main()
+
+
+def main():
+    if "--list" in sys.argv or "--find" in sys.argv:
+        items = [*apps(), *shortcuts(), *commands()]
+        if "--find" in sys.argv:
+            items = search(items, " ".join(sys.argv[sys.argv.index("--find") + 1:]), {})
+        for it in items:
+            print(it.kind, it.name, it.detail, sep=" | ")
+        return
+    screen = os.path.basename(os.environ.get("WAYLAND_DISPLAY", ""))   # niri가 둘 떠 있어도 서로 섞이지 않게
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"niri-search-{screen}.lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:   # 이미 떠 있으면 펼치거나 접으라고 알린다
+        if "--bar" in sys.argv:
+            return
+        for _ in range(60):   # 막 뜨는 중이면 준비될 때까지 잠깐 기다린다
+            lock.seek(0)
+            pid = lock.read().strip()
+            if pid.isdigit():
+                try:
+                    os.kill(int(pid), signal.SIGUSR1)
+                except ProcessLookupError:
+                    pass
+                return
+            time.sleep(.05)
+        return
+    lock.truncate(0)   # 지난번에 떠 있던 검색창의 번호가 남아 있지 않게
+
+    def ready():
+        lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
+    os.environ["GDK_BACKEND"] = "wayland"
+    show_bar(ready, "--bar" not in sys.argv)
+
+
+if __name__ == "__main__":
+    main()

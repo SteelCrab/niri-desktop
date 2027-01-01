@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[ko]=설정
+Comment=Display, windows, mouse, keyboard and default apps of the niri desktop
+Comment[ko]=화면, 창, 마우스, 키보드, 기본 앱
+GenericName=Settings
+GenericName[ko]=설정, 화면, 배율, 해상도
+Keywords=settings;preferences;display;scale;설정;환경설정;화면;배율;해상도;마우스;키보드;기본 앱;
+Exec="@HOME@/.config/niri/settings/niri-settings"
+Icon=preferences-system
+Categories=Settings;
+OnlyShowIn=niri;
+StartupWMClass=niri-settings

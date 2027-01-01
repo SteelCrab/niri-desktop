@@ -1,0 +1,17 @@
+# /etc/systemd/user: niri itself. Started only by niri-desktop.service (see /usr/local/libexec/niri-desktop-session)
+[Unit]
+Description=niri desktop
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+
+[Service]
+Slice=session.slice
+Type=notify
+EnvironmentFile=%t/niri-desktop.env
+ExecStart=/usr/bin/niri --session -c %h/.config/niri/native.kdl
+# While the last desktop was ending, a program may have asked for these; without a screen they failed, and
+# D-Bus keeps such a request open for minutes. waybar would wait for it, and there would be no top bar.
+ExecStartPost=-/usr/bin/systemctl --user --no-block start xdg-desktop-portal-gtk.service xdg-desktop-portal-gnome.service xdg-desktop-portal.service
+TimeoutStopSec=6

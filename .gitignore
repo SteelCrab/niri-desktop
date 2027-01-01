@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.new
+*.local
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.crt
+*.rdp
+.zcompdump*
+/config/niri/settings.json*
+/config/niri/settings.kdl
+/config/niri/wallpaper/settings.json*
+/preview.png

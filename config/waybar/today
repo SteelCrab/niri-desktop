@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+# 상단 바의 날짜와 달력. waybar 시계는 한 자리 날짜 앞에 빈칸을 넣어("1월  1일") 따로 만든다.
+import calendar, datetime, json
+now = datetime.date.today()
+days = calendar.Calendar(firstweekday=6).monthdayscalendar(now.year, now.month)
+cell = lambda d: "  " if not d else f"{' ' * (d < 10)}<b><u>{d}</u></b>" if d == now.day else f"{d:2}"
+month = [f"<b>{now.year}년 {now.month}월</b>", "<span alpha='60%'>일 월 화 수 목 금 토</span>", *(" ".join(map(cell, w)) for w in days)]
+print(json.dumps({"text": f"{now.month}월 {now.day}일 {'월화수목금토일'[now.weekday()]}",
+                  "tooltip": "<span font_family='Noto Sans Mono CJK KR'>" + "\n".join(month) + "</span>"}, ensure_ascii=False))

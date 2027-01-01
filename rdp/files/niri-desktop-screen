@@ -1,0 +1,13 @@
+#!/bin/sh
+# niri-desktop-screen start|stop TTY : run as root by niri-desktop.service
+light=/sys/class/backlight/intel_backlight/brightness
+keep=/run/niri-desktop.light
+case $1 in
+start)
+	[ -r $light ] && cat $light > $keep
+	exec chvt "$2" ;;
+stop)
+	[ -s $keep ] && [ "$(cat $light)" = 0 ] && cat $keep > $light
+	rm -f $keep
+	[ "$(cat /sys/class/tty/tty0/active)" != "tty$2" ] || exec chvt 1 ;;
+esac
