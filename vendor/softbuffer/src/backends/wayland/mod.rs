@@ -103,6 +103,23 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
             .dispatch_pending(&mut State);
 
         if let Some((front, back)) = &mut self.buffers {
+            // iced presents everything, changed or not. Tell the compositor what really differs
+            // from the picture it has, or it reads and draws the whole surface again.
+            let changed;
+            let mut damage = damage;
+            if front.age == 1 && (front.width, front.height) == (back.width, back.height) {
+                let width = back.width as usize;
+                let (old, new) = unsafe { (front.mapped_mut(), back.mapped_mut()) };
+                let Some(rect) = difference(old, new, width) else {
+                    // The same picture: nothing to hand over but the request for a frame callback.
+                    back.age = 1;
+                    self.surface().commit();
+                    return self.flush();
+                };
+                changed = [rect];
+                damage = &changed;
+            }
+
             // Swap front and back buffer
             std::mem::swap(front, back);
 
@@ -137,6 +154,10 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
             self.surface().commit();
         }
 
+        self.flush()
+    }
+
+    fn flush(&self) -> Result<(), SoftBufferError> {
         let _ = self
             .display
             .event_queue
@@ -146,6 +167,27 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
 
         Ok(())
     }
+}
+
+/// The smallest rectangle around all pixels that differ between two pictures of one size.
+fn difference(old: &[u32], new: &[u32], width: usize) -> Option<Rect> {
+    let rows = old.chunks_exact(width).zip(new.chunks_exact(width));
+    let top = rows.clone().position(|(a, b)| a != b)?;
+    let bottom = rows.clone().rposition(|(a, b)| a != b)?;
+    let (mut left, mut right) = (width, 0);
+    for (a, b) in rows.take(bottom + 1).skip(top) {
+        let mut pixels = a.iter().zip(b);
+        if let Some(x) = pixels.clone().position(|(a, b)| a != b) {
+            left = left.min(x);
+            right = right.max(pixels.rposition(|(a, b)| a != b).unwrap_or(x));
+        }
+    }
+    Some(Rect {
+        x: left as u32,
+        y: top as u32,
+        width: NonZeroU32::new((right - left + 1) as u32)?,
+        height: NonZeroU32::new((bottom - top + 1) as u32)?,
+    })
 }
 
 impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>

@@ -34,8 +34,9 @@ opt-level = 2
 [profile.release]
 strip = true
 
-# softbuffer only offers opaque Wayland surfaces, which leaves square corners
-# behind rounded panels. The copy differs in the pixel format alone.
+# softbuffer only offers opaque Wayland surfaces, which leaves square corners behind
+# rounded panels, and it hands over pictures that did not change, which the compositor
+# then draws again. The copy differs in the pixel format and in present_with_damage.
 [patch.crates-io]
 softbuffer = { path = "vendor/softbuffer" }
 # Centred text was only half repainted when it changed, as in every drop-down list.
