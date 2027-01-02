@@ -1,0 +1,13 @@
+[org.gnome.desktop.interface]
+color-scheme='prefer-light'
+accent-color='slate'
+icon-theme='Yaru'
+
+[org.gnome.shell]
+favorite-apps=['org.gnome.Nautilus.desktop', 'com.mitchellh.ghostty.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop', 'niri-settings.desktop']
+
+# The page presses F17 and F18, which arrive under these names, to follow the visitor's own input method.
+[org.freedesktop.ibus.engine.hangul]
+on-keys='Launch8,Shift+Launch8'
+off-keys='Launch9,Shift+Launch9,Escape'
+use-event-forwarding=false

@@ -1,0 +1,13 @@
+niri-desktop
+  https://github.com/SteelCrab/niri-desktop, commit: label org.opencontainers.image.revision of this image
+  config.kdl is based on the default configuration of niri, Copyright 2024 YaLTeR, GPL-3.0-or-later
+  libraries in the program: libraries.txt
+niri 26.12, GPL-3.0-or-later
+  built from https://github.com/niri-wm/niri, commit 916ab0abcf2f5cb1021fd9c8e10689c01908aa54,
+  with one change in src/backend/winit.rs: "let age = 0;" is "let age = 1;"
+  licence text: /usr/share/common-licenses/GPL-3, libraries in the program: ../niri/libraries.txt
+noVNC, MPL-2.0
+  https://github.com/novnc/noVNC, licence text: /usr/share/common-licenses/MPL-2.0, notices: ../novnc/copyright
+FiraCode Nerd Font 3.4.0, SIL Open Font License 1.1
+  https://github.com/ryanoasis/nerd-fonts, notice and licence are inside the font file
+Ubuntu packages: /usr/share/doc/*/copyright
