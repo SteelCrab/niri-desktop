@@ -14,7 +14,7 @@ use iced::{
 use iced_runtime::{UserInterface, user_interface::Cache};
 use rustix::{
     fs::{MemfdFlags, memfd_create},
-    process::{Resource, Rlimit, setrlimit},
+    process::{Resource, Rlimit, Signal, setrlimit},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,7 +68,8 @@ use xkbcommon::xkb::{self, keysyms as sym};
 
 /// niri-rdp ends a lock after a login from another computer, and it finds the lock screen by
 /// the name of this program: it sends SIGUSR1 to every "swaylock" of the user. For the same
-/// reason this process stays "dumpable"; otherwise its name would belong to root.
+/// reason this process stays "dumpable"; otherwise its name would belong to root. A second
+/// `niri-desktop lock` finds the first one in the same way.
 const NAME: &std::ffi::CStr = c"swaylock";
 /// How long the plain colour waits for the wallpaper to be read.
 const PATIENCE: Duration = Duration::from_millis(250);
@@ -269,6 +270,7 @@ async fn watch(connection: &Connection) -> Result<End> {
     let _seat: WlSeat = globals.bind(&qh, 1..=5, ())?;
 
     let mut release = signal(SignalKind::user_defined1())?;
+    let mut relock = signal(SignalKind::from_raw(Signal::URG.as_raw()))?;
     let _ = rustix::thread::set_name(NAME);
     let (news, mut heard) = unbounded_channel();
     let remote = settings::remote_session();
@@ -401,6 +403,10 @@ async fn watch(connection: &Connection) -> Result<End> {
                 }
             },
             _ = release.recv() => free = true,
+            _ = relock.recv() => {
+                s.lock.relock();
+                s.dirty = [true; 3];
+            }
             () = tokio::time::sleep(s.soon()) => {}
         }
         // The password check needs its turn even if the compositor never stops talking.
@@ -499,13 +505,14 @@ impl State {
             sym::KEY_BackSpace => Key::Back,
             sym::KEY_Escape => Key::Clear,
             sym::KEY_u | sym::KEY_a if with => Key::Clear,
+            sym::KEY_l | sym::KEY_L if with => Key::Lock,
             _ if with => return,
             _ => Key::Other,
         };
         let words = keys.key_get_utf8(code);
         if self.lock.key(key, &words) {
             self.touch(Part::Field);
-            if key == Key::Clear {
+            if matches!(key, Key::Clear | Key::Lock) {
                 self.touch(Part::Corner);
             }
         }

@@ -59,6 +59,9 @@ fn keep() -> i32 {
         let _ = socket.set_nonblocking(true);
         let _ = socket.send_to(b"close", path);
     }
+    // A lock screen that is there already must not open with what was typed before. Programs that
+    // do not know this signal ignore it, such as the real swaylock.
+    ipc::run("pkill", &["-URG", "-x", "swaylock"]);
     let mut failures = 0;
     let mut died = Instant::now();
     loop {
@@ -150,6 +153,8 @@ enum Key {
     Back,
     /// Everything that was typed goes.
     Clear,
+    /// The shortcut that locks the screen.
+    Lock,
     Other,
 }
 /// The three things on the picture.
@@ -176,6 +181,10 @@ struct Lock {
     checking: Option<(usize, Instant)>,
     /// The next thing to check. Taken by the caller.
     submitted: Option<Secret>,
+    /// Entered while the last one was still being checked.
+    next: Option<Secret>,
+    /// The screen stays locked even if the password that is being checked is right.
+    void: bool,
     /// Sleep or the like, asked for with the mouse. Taken by the caller.
     wanted: Option<Power>,
     remark: Option<(String, Instant)>,
@@ -198,6 +207,8 @@ impl Lock {
             caps: false,
             checking: None,
             submitted: None,
+            next: None,
+            void: false,
             wanted: None,
             remark: None,
             wrong: None,
@@ -218,12 +229,17 @@ impl Lock {
         match key {
             Key::Enter => self.submit(),
             Key::Back => {
+                // This takes the Enter back as well.
+                if let Some(words) = self.next.take() {
+                    self.typed = words;
+                }
                 self.typed.0.pop();
             }
             Key::Clear => {
                 self.menu = false;
                 self.typed.wipe();
             }
+            Key::Lock => self.relock(),
             Key::Other => {
                 if words.is_empty() || words.chars().any(char::is_control) {
                     return false;
@@ -238,34 +254,55 @@ impl Lock {
                 }
             }
         }
+        if key != Key::Enter {
+            self.next = None;
+        }
         if self.typed.0.is_empty() {
             self.reveal = false;
         }
         true
     }
     fn submit(&mut self) {
-        if self.checking.is_some() || (self.typed.0.is_empty() && !self.open) {
+        if self.typed.0.is_empty() && (self.checking.is_some() || !self.open) {
             return;
         }
-        let words = std::mem::take(&mut self.typed);
-        self.checking = Some((words.0.chars().count(), Instant::now()));
-        self.submitted = Some(words);
+        self.next = Some(std::mem::take(&mut self.typed));
         self.reveal = false;
-        self.remark = None;
-        self.wrong = None;
+        self.check();
+    }
+    /// One at a time: a wrong password takes seconds, and the next one is often typed before that.
+    fn check(&mut self) {
+        if self.checking.is_none()
+            && let Some(words) = self.next.take()
+        {
+            self.checking = Some((words.0.chars().count(), Instant::now()));
+            self.submitted = Some(words);
+            self.remark = None;
+            self.wrong = None;
+        }
     }
     /// True when the screen may open.
     fn answer(&mut self, verdict: Verdict, words: String) -> bool {
         self.checking = None;
-        let plain = match verdict {
-            Verdict::Right => return true,
-            Verdict::Wrong if self.caps => "암호가 맞지 않습니다. Caps Lock이 켜져 있습니다",
-            Verdict::Wrong => "암호가 맞지 않습니다",
-            Verdict::Unknown => "암호를 확인하지 못했습니다. 다시 입력해 주세요",
-        };
-        self.say(if words.is_empty() { plain } else { &words });
-        self.wrong = Some(Instant::now());
+        if !std::mem::take(&mut self.void) {
+            let plain = match verdict {
+                Verdict::Right => return true,
+                Verdict::Wrong if self.caps => "암호가 맞지 않습니다. Caps Lock이 켜져 있습니다",
+                Verdict::Wrong => "암호가 맞지 않습니다",
+                Verdict::Unknown => "암호를 확인하지 못했습니다. 다시 입력해 주세요",
+            };
+            self.say(if words.is_empty() { plain } else { &words });
+            self.wrong = Some(Instant::now());
+        }
+        self.check();
         false
+    }
+    /// Somebody wants the screen to be locked, so nothing from before opens it any more.
+    fn relock(&mut self) {
+        self.key(Key::Clear, "");
+        self.void = self.checking.is_some();
+        self.remark = None;
+        self.wrong = None;
     }
     fn update(&mut self, msg: Msg) {
         match msg {
@@ -273,7 +310,7 @@ impl Lock {
             Msg::Submit => self.submit(),
             Msg::Menu => self.menu = !self.menu,
             Msg::Power(power) => {
-                self.menu = false;
+                self.relock();
                 self.wanted = (!self.remote).then_some(power);
             }
         }
@@ -302,7 +339,7 @@ impl Lock {
         if self.remark.as_ref().is_some_and(|r| r.1.elapsed() > REMARK) {
             self.remark = None;
             changed.push(Part::Field);
-        } else if self.checking.is_some() && self.drawn.elapsed() >= FRAME {
+        } else if self.waiting() && self.drawn.elapsed() >= FRAME {
             // Not each time: drawing is what wakes this up again.
             self.drawn = Instant::now();
             changed.push(Part::Field);
@@ -311,7 +348,7 @@ impl Lock {
     }
     /// How soon `pass` has to look again.
     fn soon(&self) -> Duration {
-        if self.checking.is_some() {
+        if self.waiting() {
             return FRAME.saturating_sub(self.drawn.elapsed());
         }
         // The clock itself: no timer here counts the time the computer sleeps.
@@ -381,9 +418,16 @@ impl Lock {
         .padding([4, 12])
         .into()
     }
+    /// Nothing is being typed while a password is checked.
+    fn waiting(&self) -> bool {
+        self.checking.is_some() && self.typed.0.is_empty()
+    }
     fn dots(&self) -> Element<'_, Msg> {
-        let (count, phase) = match self.checking {
-            Some((count, since)) => (count, Some(since.elapsed().as_secs_f32())),
+        let (count, phase) = match self.checking.filter(|_| self.waiting()) {
+            Some((checked, since)) => {
+                let next = self.next.as_ref().map(|words| words.0.chars().count());
+                (next.unwrap_or(checked), Some(since.elapsed().as_secs_f32()))
+            }
             None => (self.typed.0.chars().count(), None),
         };
         let mut line = row![].spacing(6).align_y(Center);
@@ -409,7 +453,7 @@ impl Lock {
     }
     fn field(&self) -> Element<'_, Msg> {
         let typed = !self.typed.0.is_empty();
-        let words: Element<_> = if self.checking.is_some() || (typed && !self.reveal) {
+        let words: Element<_> = if self.waiting() || (typed && !self.reveal) {
             self.dots()
         } else if typed {
             // The end is what was typed last.
@@ -448,8 +492,7 @@ impl Lock {
                 };
                 tool(glyph, Msg::Reveal).style(ui::ghost)
             }),
-            (typed && self.checking.is_none())
-                .then(|| tool("\u{f0054}", Msg::Submit).style(ui::solid)),
+            typed.then(|| tool("\u{f0054}", Msg::Submit).style(ui::solid)),
         ]
         .spacing(8)
         .align_y(Center);
@@ -552,14 +595,108 @@ mod tests {
         assert!(lock.typed.0.is_empty());
         // What is typed meanwhile is the start of the next try.
         type_in(&mut lock, "no");
-        lock.key(Key::Enter, "\r");
-        assert!(lock.submitted.is_none());
         for verdict in [Verdict::Wrong, Verdict::Unknown] {
             assert!(!lock.answer(verdict, String::new()));
             assert!(lock.remark.is_some() && lock.wrong.is_some());
         }
         assert_eq!(lock.typed.0, "no");
         assert!(lock.answer(Verdict::Right, String::new()));
+    }
+    /// How many dots the field shows, and whether the wave runs through them.
+    fn seen(lock: &Lock) -> (usize, bool) {
+        let wide = ui::natural(lock.dots(), 900.).width as usize;
+        ((wide + 6) / 14, lock.waiting())
+    }
+    fn enter(lock: &mut Lock, words: &str) {
+        type_in(lock, words);
+        lock.key(Key::Enter, "\r");
+    }
+    fn sent(lock: &mut Lock) -> Option<String> {
+        lock.submitted.take().map(|words| words.0.clone())
+    }
+    #[test]
+    fn a_mistake_can_be_corrected_while_it_is_checked() {
+        let mut lock = lock();
+        for verdict in [Verdict::Wrong, Verdict::Unknown] {
+            enter(&mut lock, "seecret");
+            assert_eq!(sent(&mut lock).unwrap(), "seecret");
+            lock.key(Key::Enter, "\r");
+            assert_eq!(seen(&lock), (7, true), "a second Enter changes nothing");
+            type_in(&mut lock, "secret");
+            lock.reveal = true;
+            assert_eq!(seen(&lock), (6, false));
+            lock.update(Msg::Submit);
+            assert!(seen(&lock) == (6, true) && !lock.reveal);
+            assert_eq!(sent(&mut lock), None, "one check at a time");
+            assert!(!lock.answer(verdict, String::new()));
+            assert_eq!(sent(&mut lock).unwrap(), "secret");
+            assert!(seen(&lock) == (6, true) && lock.remark.is_none());
+            assert!(!lock.answer(verdict, String::new()));
+            assert!(sent(&mut lock).is_none() && lock.remark.is_some());
+            assert_eq!(seen(&lock), (0, false));
+        }
+    }
+    #[test]
+    fn only_what_was_entered_last_is_checked() {
+        for (key, words, left) in [
+            (Key::Other, "s", "s"),
+            (Key::Back, "", "secre"),
+            (Key::Clear, "", ""),
+        ] {
+            let mut lock = lock();
+            enter(&mut lock, "seecret");
+            sent(&mut lock);
+            enter(&mut lock, "secret");
+            lock.key(key, words);
+            let dots = if left.is_empty() { 7 } else { left.len() };
+            assert_eq!(seen(&lock), (dots, left.is_empty()));
+            assert!(!lock.answer(Verdict::Wrong, String::new()));
+            assert!(sent(&mut lock).is_none() && lock.remark.is_some());
+            assert_eq!(lock.typed.0, left);
+        }
+        let mut lock = lock();
+        enter(&mut lock, "seecret");
+        sent(&mut lock);
+        enter(&mut lock, "secrte");
+        enter(&mut lock, "secret");
+        assert!(!lock.answer(Verdict::Wrong, String::new()));
+        assert_eq!(sent(&mut lock).unwrap(), "secret");
+    }
+    #[test]
+    fn nothing_from_before_a_new_lock_opens_it() {
+        let asks: [fn(&mut Lock); 3] = [
+            Lock::relock,
+            |lock| assert!(lock.key(Key::Lock, "")),
+            |lock| {
+                lock.update(Msg::Power(Power::Sleep));
+                assert_eq!(lock.wanted, Some(Power::Sleep));
+            },
+        ];
+        for ask in asks {
+            let mut lock = lock();
+            type_in(&mut lock, "secret");
+            ask(&mut lock);
+            lock.key(Key::Enter, "\r");
+            assert_eq!(sent(&mut lock), None, "typed");
+            enter(&mut lock, "sercet");
+            sent(&mut lock);
+            enter(&mut lock, "secret");
+            ask(&mut lock);
+            assert!(!lock.answer(Verdict::Wrong, String::new()));
+            assert_eq!(sent(&mut lock), None, "waiting");
+            assert!(lock.remark.is_none(), "nobody is there to read it");
+            enter(&mut lock, "sercet");
+            assert!(!lock.answer(Verdict::Wrong, String::new()));
+            ask(&mut lock);
+            assert!(lock.remark.is_none() && lock.wrong.is_none());
+            enter(&mut lock, "secret");
+            sent(&mut lock);
+            ask(&mut lock);
+            enter(&mut lock, "secret");
+            assert!(!lock.answer(Verdict::Right, String::new()), "checked");
+            assert_eq!(sent(&mut lock).unwrap(), "secret", "typed after it");
+            assert!(lock.answer(Verdict::Right, String::new()));
+        }
     }
     #[test]
     fn an_empty_field_is_not_a_guess() {
