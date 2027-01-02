@@ -3,6 +3,7 @@
 mod apps;
 
 use crate::{
+    backlight::MIN_BRIGHTNESS,
     browser, network,
     remote::{self, Packing, Size},
     rest::{self, Lid},
@@ -69,7 +70,8 @@ const SIDES: [(&str, &str, &str); 4] = [
     ("right", "\u{f0054}", "오른쪽"),
 ];
 /// Everything this panel writes. Other keys in settings.json belong to somebody else.
-const OWN: [&str; 25] = [
+const OWN: [&str; 26] = [
+    "battery_percentage",
     "dark_pages",
     "dock_scale",
     "dock_running",
@@ -139,6 +141,7 @@ pub enum Msg {
     /// Monitors or the colour mode changed outside this panel.
     Changed,
     Tab(usize),
+    Brightness(u8),
     Slider(&'static str, i32),
     Set(&'static str, Value),
     Reset(&'static str),
@@ -868,6 +871,8 @@ fn list<'a, T: Clone + PartialEq + fmt::Display + 'a>(
 
 pub struct Settings {
     pub network: network::Network,
+    /// Live backlight level shared with the control centre, outside settings.json.
+    pub brightness: Option<u8>,
     dir: PathBuf,
     tab: usize,
     saved: Value,
@@ -926,6 +931,7 @@ impl Settings {
     fn with(dir: PathBuf, saved: Value) -> Self {
         Self {
             network: network::Network::new(),
+            brightness: None,
             dir,
             tab: 0,
             draft: saved.clone(),
@@ -974,6 +980,10 @@ impl Settings {
 
     pub fn tab(&self) -> usize {
         self.tab
+    }
+
+    pub fn brightness_failed(&mut self, reason: &'static str) {
+        self.problem = Some(anyhow!(reason).into());
     }
 
     fn save(&mut self) -> Result<()> {
@@ -1307,7 +1317,7 @@ impl Settings {
                     self.loading = Some(thread::spawn(apps::choices));
                 }
             }
-            Msg::Network(_) | Msg::Tab(_) => (),
+            Msg::Network(_) | Msg::Tab(_) | Msg::Brightness(_) => (),
             Msg::Slider(key, value) => {
                 let (_, min, max, _) = range(key);
                 self.draft[key] = json!(value.clamp(min, max));
@@ -1737,7 +1747,7 @@ impl Settings {
                 "깨어났을 때 암호를 묻습니다",
             ),
         ];
-        let screen = vec![
+        let mut screen = vec![
             self.span(
                 "\u{f0d90}",
                 "dark",
@@ -1753,6 +1763,12 @@ impl Settings {
         ];
         let mut sleeping = vec![];
         if battery {
+            screen.push(self.toggle(
+                "\u{f0079}",
+                "battery_percentage",
+                "배터리 잔량을 백분율로 표시",
+                "상단 바의 배터리 아이콘 옆에 표시합니다",
+            ));
             sleeping.push(self.span("\u{f0079}", "sleep", "배터리 사용 중", ""));
         }
         let plugged = if battery {
@@ -1789,6 +1805,32 @@ impl Settings {
             (None, screen),
             (Some(if battery { "자동 절전" } else { "절전" }), sleeping),
         ]
+    }
+
+    fn brightness_row(value: u8) -> Row<'static> {
+        let value = value.clamp(MIN_BRIGHTNESS, 100);
+        let control = row![
+            slider(MIN_BRIGHTNESS..=100, value, Msg::Brightness).style(ui::rail),
+            text(format!("{value}%"))
+                .size(13)
+                .style(ui::dim)
+                .width(56)
+                .align_x(iced::Right),
+        ]
+        .width(CONTROL)
+        .spacing(8)
+        .align_y(Center);
+        let keys = [
+            Some(Msg::Brightness(value.saturating_sub(5).max(MIN_BRIGHTNESS))),
+            Some(Msg::Brightness((value + 5).min(100))),
+            None,
+        ];
+        Row::new(
+            g::SUN,
+            "화면 밝기",
+            "좌우 방향키로 5%씩 조절할 수 있습니다",
+            (control.into(), keys),
+        )
     }
 
     fn screen<'a>(&'a self, name: &'a String, output: &'a Output) -> Section<'a> {
@@ -1832,6 +1874,12 @@ impl Settings {
         let Some(logical) = &output.logical else {
             return (None, rows);
         };
+        if !remote
+            && built_in(name)
+            && let Some(value) = self.brightness
+        {
+            rows.push(Self::brightness_row(value));
+        }
         let selected = SCALES
             .into_iter()
             .min_by_key(|v| (*v - (logical.scale * 100.).round() as i32).abs());
@@ -2506,6 +2554,76 @@ mod tests {
             "eDP-1":{"logical":{"x":-960,"y":0,"width":960,"height":540,"scale":2.0}},
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn battery_percentage_saves_without_changing_the_compositor() {
+        let fixture = Fixture::new();
+        let original = json!({"other": 1});
+        fs::write(fixture.0.join("settings.json"), original.to_string()).unwrap();
+        let mut panel = fixture.panel(original);
+        assert!(!enabled(&panel.draft, "battery_percentage"));
+        for on in [true, false] {
+            panel.update(Msg::Set("battery_percentage", json!(on)));
+            assert_eq!(
+                read_settings(&fixture.0).unwrap(),
+                json!({"other": 1, "battery_percentage": on})
+            );
+            assert!(!fixture.0.join("settings.kdl").exists());
+        }
+        panel.update(Msg::AskReset);
+        panel.update(Msg::Confirm(true));
+        assert_eq!(read_settings(&fixture.0).unwrap(), json!({"other": 1}));
+    }
+
+    #[test]
+    fn brightness_belongs_only_to_the_active_laptop_panel() {
+        let fixture = Fixture::new();
+        let mut panel = fixture.panel(json!({}));
+        panel.displays = two_monitors(1920);
+        let has_brightness = |panel: &Settings, name: &str| {
+            let (name, output) = panel.displays.get_key_value(name).unwrap();
+            panel
+                .screen(name, output)
+                .1
+                .into_iter()
+                .any(|row| matches!(row.keys, Some([Some(Msg::Brightness(_)), _, _])))
+        };
+        assert!(!has_brightness(&panel, "eDP-1"));
+        panel.brightness = Some(50);
+        assert!(has_brightness(&panel, "eDP-1"));
+        assert!(!has_brightness(&panel, "DP-1"));
+        panel.remote = true;
+        assert!(!has_brightness(&panel, "eDP-1"));
+        panel.remote = false;
+        panel.displays.get_mut("eDP-1").unwrap().logical = None;
+        assert!(!has_brightness(&panel, "eDP-1"));
+    }
+
+    #[test]
+    fn brightness_keys_are_bounded_and_never_save_a_display_mode() {
+        let fixture = Fixture::new();
+        let mut panel = fixture.panel(json!({}));
+        panel.displays = two_monitors(1920);
+        for (value, down, up) in [(4, MIN_BRIGHTNESS, 9), (55, 50, 60), (98, 93, 100)] {
+            panel.brightness = Some(value);
+            let keys = panel
+                .stops()
+                .into_iter()
+                .find(|keys| matches!(keys[0], Some(Msg::Brightness(_))))
+                .unwrap();
+            assert!(matches!(keys[0], Some(Msg::Brightness(v)) if v == down));
+            assert!(matches!(keys[1], Some(Msg::Brightness(v)) if v == up));
+            panel.update(keys[1].clone().unwrap());
+            assert!(!panel.asking() && panel.save_at.is_none());
+        }
+        panel.brightness_failed("화면 밝기를 바꾸지 못했습니다");
+        assert!(panel.problem.as_ref().unwrap().line.contains("화면 밝기"));
+        panel.update(Msg::Brightness(75));
+        assert!(panel.problem.is_none());
+        panel.update(Msg::Save);
+        assert_eq!(panel.draft, json!({}));
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
     }
 
     #[test]
