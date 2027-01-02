@@ -222,14 +222,110 @@ pub enum News {
     Light(Option<(String, u8)>),
 }
 
-impl Wifi {
-    fn glyph(&self) -> &'static str {
+/// The bar has room for a dot and three arcs. The panel uses the same signal
+/// thresholds for its font icons, including secured networks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WifiSignal {
+    Off,
+    Disconnected,
+    Limited,
+    Connected(u8),
+}
+
+impl<M> canvas::Program<M> for WifiSignal {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        theme: &Theme,
+        bounds: iced::Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use iced::{Color, Point, Radians};
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        // Repaint the whole slot when an arc or a status mark disappears.
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
+        let t = ui::Tone::of(theme);
+        let dim = ui::mix(t.bg, t.strong, if t.light { 0.25 } else { 0.28 });
+        let lit = match *self {
+            Self::Connected(strength) => 1 + g::signal_arcs(strength),
+            Self::Limited => 4,
+            Self::Off | Self::Disconnected => 0,
+        };
+        let color = |index| match lit {
+            0 => t.faint,
+            _ if index < lit => t.strong,
+            _ => dim,
+        };
+        let pen = |width, color| {
+            canvas::Stroke::default()
+                .with_width(width)
+                .with_color(color)
+                .with_line_cap(canvas::LineCap::Round)
+        };
+        let center = Point::new(9., 13.4);
+        if *self != Self::Disconnected {
+            frame.fill(&canvas::Path::circle(center, 1.53), color(0));
+        }
+        for (i, radius) in [4.45, 7.95, 11.45].into_iter().enumerate() {
+            if i == 0 && *self == Self::Disconnected {
+                continue;
+            }
+            let arc = canvas::Path::new(|p| {
+                p.arc(canvas::path::Arc {
+                    center,
+                    radius,
+                    start_angle: Radians(-2.34),
+                    end_angle: Radians(-0.80159),
+                });
+            });
+            frame.stroke(&arc, pen(1.93, color(i + 1)));
+        }
+
+        let mut line =
+            |a, b, width, color| frame.stroke(&canvas::Path::line(a, b), pen(width, color));
         match self {
+            Self::Off => {
+                let (a, b) = (Point::new(2.6, 1.6), Point::new(15.4, 14.4));
+                line(a, b, 4.3, t.bg);
+                line(a, b, 1.75, t.dim);
+            }
+            Self::Disconnected => {
+                for (width, ink) in [(4., t.bg), (1.65, t.dim)] {
+                    line(Point::new(7., 10.), Point::new(11., 14.), width, ink);
+                    line(Point::new(11., 10.), Point::new(7., 14.), width, ink);
+                }
+            }
+            Self::Limited => {
+                let top = Point::new(15.7, 8.7);
+                line(top, Point::new(15.7, 14.3), 4.5, t.bg);
+                line(top, Point::new(15.7, 11.4), 1.9, t.warn);
+                frame.fill(&canvas::Path::circle(Point::new(15.7, 14.2), 1.05), t.warn);
+            }
+            Self::Connected(_) => {}
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+impl Wifi {
+    fn signal(&self) -> WifiSignal {
+        match self {
+            _ if !self.on => WifiSignal::Off,
+            _ if self.name.is_empty() => WifiSignal::Disconnected,
+            _ if self.ip.is_empty() => WifiSignal::Limited,
+            _ => WifiSignal::Connected(self.strength),
+        }
+    }
+    fn glyph(&self) -> &'static str {
+        match self.signal() {
             _ if self.device.is_empty() => glyph::SIGNAL_DEAD,
-            _ if !self.on => glyph::SIGNAL_OFF,
-            _ if self.name.is_empty() => glyph::SIGNAL_NONE,
-            _ if self.ip.is_empty() => glyph::SIGNAL_LIMITED,
-            _ => g::signal(self.strength, false),
+            WifiSignal::Off => glyph::SIGNAL_OFF,
+            WifiSignal::Disconnected => glyph::SIGNAL_NONE,
+            WifiSignal::Limited => glyph::SIGNAL_LIMITED,
+            WifiSignal::Connected(strength) => g::signal(strength, false),
         }
     }
     fn words(&self) -> String {
@@ -394,10 +490,15 @@ pub enum Level {
     Low,
     Empty,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarIcon {
+    Glyph(&'static str, Level),
+    Wifi(WifiSignal),
+}
 pub struct Status {
-    glyphs: Vec<(&'static str, Level)>,
+    icons: Vec<BarIcon>,
     battery: Option<Battery>,
-    /// One line per glyph, shown while the pointer rests on the button.
+    /// One line per icon, shown while the pointer rests on the button.
     pub words: String,
     /// Playing, title and artist, and what a click sends.
     pub media: Option<(bool, String, Msg)>,
@@ -406,13 +507,18 @@ pub struct Status {
 impl Status {
     pub fn icons<'a, M: 'a>(&self, percentage: bool) -> Element<'a, M> {
         let mut icons = row![].spacing(7).align_y(Center);
-        for &(glyph, level) in &self.glyphs {
-            icons = icons.push(ui::icon(glyph, 16.).width(18).style(match level {
-                Level::Fine => ui::strong,
-                Level::Off => ui::faint,
-                Level::Low => ui::warn,
-                Level::Empty => ui::bad,
-            }));
+        for &icon in &self.icons {
+            icons = match icon {
+                BarIcon::Wifi(signal) => icons.push(canvas(signal).width(18).height(16)),
+                BarIcon::Glyph(glyph, level) => {
+                    icons.push(ui::icon(glyph, 16.).width(18).style(match level {
+                        Level::Fine => ui::strong,
+                        Level::Off => ui::faint,
+                        Level::Low => ui::warn,
+                        Level::Empty => ui::bad,
+                    }))
+                }
+            };
         }
         if let Some(battery) = self.battery {
             if percentage {
@@ -2003,21 +2109,28 @@ impl Control {
 
     /// Everything the top bar shows about this machine.
     pub fn status(&self) -> Status {
-        let level = |fine| if fine { Level::Fine } else { Level::Off };
-        let mut all: Vec<(&'static str, Level, String)> = vec![];
+        let mut icons = Vec::new();
+        let mut lines = Vec::new();
+        let mut add = |icon, words| {
+            icons.push(icon);
+            lines.push(words);
+        };
         let wired = self.net.wired.as_ref().filter(|w| w.on);
         let wifi = self.net.wifi.as_ref().filter(|w| !w.device.is_empty());
         if let Some(w) = wired {
-            all.push((g::ETHERNET, Level::Fine, w.words()));
+            add(BarIcon::Glyph(g::ETHERNET, Level::Fine), w.words());
         }
         if let Some(w) = wifi {
-            all.push((w.glyph(), level(!w.name.is_empty()), w.words()));
+            add(BarIcon::Wifi(w.signal()), w.words());
         }
         if wired.is_none() && wifi.is_none() {
-            all.push((glyph::OFFLINE, Level::Off, "연결 안 됨".into()));
+            add(
+                BarIcon::Glyph(glyph::OFFLINE, Level::Off),
+                "연결 안 됨".into(),
+            );
         }
         if let Some(b) = self.blue.as_ref().filter(|b| b.on) {
-            all.push((b.glyph(), Level::Fine, b.words()));
+            add(BarIcon::Glyph(b.glyph(), Level::Fine), b.words());
         }
         if self.sound.as_ref().is_some_and(|s| !s.name.is_empty()) {
             let (muted, value) = (self.muted(), self.slides[0].value);
@@ -2026,22 +2139,16 @@ impl Control {
             } else {
                 format!("소리 {value}%")
             };
-            all.push((g::speaker(muted, value), level(!muted), words));
+            let level = if muted { Level::Off } else { Level::Fine };
+            add(BarIcon::Glyph(g::speaker(muted, value), level), words);
         }
-        let battery = self.power.battery.map(Battery::words);
-        let words = all
-            .iter()
-            .map(|(_, _, words)| words.as_str())
-            .chain(battery.as_deref())
-            .collect::<Vec<_>>()
-            .join("\n");
+        if let Some(b) = self.power.battery {
+            lines.push(b.words());
+        }
         Status {
-            words,
+            words: lines.join("\n"),
             battery: self.power.battery,
-            glyphs: all
-                .iter()
-                .map(|(glyph, level, _)| (*glyph, *level))
-                .collect(),
+            icons,
             media: self.media.as_ref().map(|m| {
                 let name = match m.artist.as_str() {
                     "" => m.title.clone(),
@@ -3774,10 +3881,43 @@ mod tests {
     }
 
     #[test]
-    fn status_has_a_line_for_every_glyph() {
+    fn wifi_arcs_follow_the_network_list_and_keep_their_slot() {
+        let mut c = wireless();
+        let size = |s: &Status| ui::natural(s.icons::<Msg>(true), f32::INFINITY);
+        let slot = size(&Control::new().status());
+        for (strength, arcs) in [
+            (0, 0),
+            (30, 0),
+            (31, 1),
+            (55, 1),
+            (56, 2),
+            (78, 2),
+            (79, 3),
+            (100, 3),
+        ] {
+            c.net.wifi.as_mut().unwrap().strength = strength;
+            let status = c.status();
+            assert_eq!(
+                status.icons,
+                [BarIcon::Wifi(WifiSignal::Connected(strength))]
+            );
+            assert_eq!(g::signal_arcs(strength), arcs);
+            assert_eq!(size(&status), slot);
+        }
+        c.net.wifi.as_mut().unwrap().ip.clear();
+        assert_eq!(c.status().icons, [BarIcon::Wifi(WifiSignal::Limited)]);
+        c.net.wifi.as_mut().unwrap().name.clear();
+        assert_eq!(c.status().icons, [BarIcon::Wifi(WifiSignal::Disconnected)]);
+        c.net.wifi.as_mut().unwrap().on = false;
+        assert_eq!(c.status().icons, [BarIcon::Wifi(WifiSignal::Off)]);
+        assert_eq!(size(&c.status()), slot);
+    }
+
+    #[test]
+    fn status_has_a_line_for_every_icon() {
         let mut c = Control::new();
         let s = c.status();
-        assert_eq!((s.glyphs.len(), &*s.words), (1, "연결 안 됨"));
+        assert_eq!((s.icons.len(), &*s.words), (1, "연결 안 됨"));
         assert_eq!(s.battery, None);
         assert!(s.media.is_none());
         c = wireless();
@@ -3802,15 +3942,21 @@ mod tests {
         let words = "유선 10.0.0.1\nhome 90%, 10.0.0.2\n블루투스\n음소거\n배터리 9%, 12분 남음";
         assert_eq!(s.words, words);
         assert_eq!(s.battery.unwrap().charge, 9);
-        let levels: Vec<_> = s.glyphs.iter().map(|g| g.1).collect();
-        use Level::*;
-        assert_eq!(levels, [Fine, Fine, Fine, Off]);
-        assert_eq!(s.battery.unwrap().level(), Empty);
+        assert!(matches!(
+            s.icons.as_slice(),
+            [
+                BarIcon::Glyph(g::ETHERNET, Level::Fine),
+                BarIcon::Wifi(WifiSignal::Connected(90)),
+                BarIcon::Glyph(_, Level::Fine),
+                BarIcon::Glyph(_, Level::Off),
+            ]
+        ));
+        assert_eq!(s.battery.unwrap().level(), Level::Empty);
         assert!(matches!(s.media, Some((false, name, Msg::Track("PlayPause"))) if name == "Song"));
         // Radios that are off, or a chip that is stuck, are not worth a place.
         c.blue.as_mut().unwrap().on = false;
         c.net.wifi = Some(Wifi::default());
-        assert_eq!(c.status().glyphs.len(), 2);
+        assert_eq!(c.status().icons.len(), 2);
     }
 
     #[test]
