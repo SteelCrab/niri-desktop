@@ -1767,7 +1767,7 @@ impl Settings {
                 "\u{f0079}",
                 "battery_percentage",
                 "배터리 잔량을 백분율로 표시",
-                "상단 바의 배터리 아이콘 옆에 표시합니다",
+                "상단 바의 배터리 아이콘 안에 표시합니다",
             ));
             sleeping.push(self.span("\u{f0079}", "sleep", "배터리 사용 중", ""));
         }
