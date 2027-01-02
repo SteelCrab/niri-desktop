@@ -728,7 +728,8 @@ environment {
     QT_IM_MODULES "wayland;ibus"
 }
 spawn-at-startup "ibus" "start" "--type=wayland"
-spawn-sh-at-startup "for i in $(seq 20); do ibus engine hangul && break; sleep 0.5; done"
+// 이미 한글이면 그대로 둔다. 다시 고르면 치던 글자가 끊긴다
+spawn-sh-at-startup r#"for i in $(seq 20); do [ "$(ibus engine)" = hangul ] && break; ibus engine hangul; sleep 0.5; done"#
 
 // 관리자 비밀번호를 묻는 창 (polkit)
 spawn-sh-at-startup "for a in /usr/libexec/polkit-mate-authentication-agent-1 /usr/lib/*/polkit-mate/polkit-mate-authentication-agent-1; do [ -x \"$a\" ] && exec \"$a\"; done"

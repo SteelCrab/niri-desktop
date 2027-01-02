@@ -11,7 +11,8 @@
 </style>
 <div id="desktop"></div>
 <p>화면을 여는 중…</p>
-<script type="module">
+<!-- A new container changes the computer's network, and then the browser may drop what it was loading. -->
+<script type="module" onerror="setTimeout(() => location.reload(), 1000)">
 import RFB from './core/rfb.js'
 
 const box = document.querySelector('#desktop'), note = document.querySelector('p')
