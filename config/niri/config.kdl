@@ -419,11 +419,9 @@ binds {
     XF86AudioPrev        allow-when-locked=true { spawn-sh "playerctl previous"; }
     XF86AudioNext        allow-when-locked=true { spawn-sh "playerctl next"; }
 
-    // Example brightness key mappings for brightnessctl.
-    // You can use regular spawn with multiple arguments too (to avoid going through "sh"),
-    // but you need to manually put each argument in separate "" quotes.
-    XF86MonBrightnessUp allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+10%"; }
-    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
+    // 설정과 같은 방법으로 노트북 화면 밝기를 10%씩 바꾼다.
+    XF86MonBrightnessUp allow-when-locked=true { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" brightness-up"#; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" brightness-down"#; }
 
     // Some laptops have a key for toggling the touchpad.
     XF86TouchpadToggle repeat=false { toggle-touchpad; }

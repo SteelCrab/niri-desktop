@@ -1,4 +1,5 @@
 mod appearance;
+mod backlight;
 mod browser;
 mod calendar;
 mod capture;
@@ -185,6 +186,7 @@ struct Desktop {
     /// move away under the pointer.
     dock_then: f32,
     gaps: i32,
+    show_battery_percentage: bool,
     style: appearance::Style,
     settings: Option<settings::Settings>,
     control: control::Control,
@@ -292,6 +294,7 @@ impl Desktop {
                 scale: scale(&saved),
                 dock_then: scale(&saved),
                 gaps: gaps(&saved),
+                show_battery_percentage: saved["battery_percentage"] == true,
                 style: appearance::Style::new(),
                 settings: None,
                 control: control::Control::new(),
@@ -694,7 +697,10 @@ impl Desktop {
     /// End what a panel was doing, such as a search for networks or a typed password.
     fn put_away(&mut self, panel: Panel) {
         match panel {
-            Panel::Settings => self.settings = None,
+            Panel::Settings => {
+                self.control.watch_brightness(false);
+                self.settings = None;
+            }
             Panel::Tray => {
                 let _ = self.tray.update(tray::Msg::Close);
             }
@@ -745,7 +751,10 @@ impl Desktop {
         }
         let prepare = match panel {
             Panel::Settings => {
-                self.settings = Some(settings::Settings::new());
+                let mut settings = settings::Settings::new();
+                settings.brightness = self.control.panel_brightness();
+                self.settings = Some(settings);
+                self.control.watch_brightness(true);
                 Task::none()
             }
             Panel::Calendar => {
@@ -1125,6 +1134,7 @@ impl Desktop {
                 let saved = ipc::read("settings.json");
                 self.scale = scale(&saved);
                 self.gaps = gaps(&saved);
+                self.show_battery_percentage = saved["battery_percentage"] == true;
                 self.dock.show_guests(saved["dock_running"] != false);
                 self.rest.plan(&saved);
                 browser::darken(saved["dark_pages"] == true && !self.style.light);
@@ -1299,6 +1309,15 @@ impl Desktop {
                 _ => {}
             },
             M::Settings(m) => match m {
+                settings::Msg::Brightness(value) => {
+                    if let Some(settings) = &mut self.settings
+                        && !settings.asking()
+                        && self.control.panel_brightness().is_some()
+                    {
+                        settings.update(m);
+                        return self.handle(M::Control(control::Msg::Brightness(value)));
+                    }
+                }
                 settings::Msg::Network(network::Msg::Wifi) => {
                     let output = self.clicked_output();
                     return self.control_page(control::Msg::Wifi, output);
@@ -1410,7 +1429,15 @@ impl Desktop {
                     C::Close => self.close(),
                     _ => {
                         let turned = matches!(m, C::Wheel(_) | C::Action(control::Action::Mute));
+                        if let C::Finished(control::Action::Light(Some(_), _), Err(reason)) = &m
+                            && let Some(settings) = &mut self.settings
+                        {
+                            settings.brightness_failed(reason);
+                        }
                         let task = self.control.update(m).map(M::Control);
+                        if let Some(settings) = &mut self.settings {
+                            settings.brightness = self.control.panel_brightness();
+                        }
                         self.dim();
                         if turned {
                             // The pointer is on the button, so the hint is about it.
@@ -1637,6 +1664,17 @@ impl Desktop {
                 control::Level::Low => ui::warn,
                 control::Level::Empty => ui::bad,
             }));
+        }
+        if self.show_battery_percentage
+            && let Some(charge) = status.battery_percentage
+        {
+            state = state.push(
+                text(format!("{charge}%"))
+                    .size(13)
+                    .font(ui::MEDIUM)
+                    .width(38)
+                    .style(ui::strong),
+            );
         }
         let open = self.current.is_some_and(|c| c.1 == Panel::Control);
         right = right.push(
@@ -1906,9 +1944,17 @@ fn main() -> anyhow::Result<()> {
     if arg == "--help" {
         println!(
             "niri-desktop [--install|--dry-run|--list|--find WORDS|run|lock|search|control|wifi|bluetooth|calendar|capture|power|settings|wallpaper|guide|close|quit]\n\
-             niri-desktop theme [sky|ink|pine|jade|plum|clay] [light|dark]"
+             niri-desktop theme [sky|ink|pine|jade|plum|clay] [light|dark]\n\
+             niri-desktop brightness-up|brightness-down"
         );
         return Ok(());
+    }
+    if matches!(arg.as_str(), "brightness-up" | "brightness-down") {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(backlight::step(arg == "brightness-up"))
+            .map_err(anyhow::Error::msg);
     }
     if arg == "settings" && std::env::args().nth(2).as_deref() == Some("--write") {
         return settings::write();

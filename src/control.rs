@@ -99,6 +99,7 @@ enum Tab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Look {
     open: bool,
+    settings: bool,
     tab: Tab,
     /// Counts presses of the search button.
     scan: u32,
@@ -403,6 +404,7 @@ pub enum Level {
 }
 pub struct Status {
     pub glyphs: Vec<(&'static str, Level)>,
+    pub battery_percentage: Option<u8>,
     /// One line per glyph, shown while the pointer rests on the button.
     pub words: String,
     /// Playing, title and artist, and what a click sends.
@@ -1228,12 +1230,7 @@ fn light_path() -> Option<PathBuf> {
 }
 /// The laptop's own screen, if niri is showing something on it.
 async fn panel_light() -> Option<(String, u8)> {
-    let (device, now, most) = entries("/sys/class/backlight").iter().find_map(|path| {
-        let number = |file| read(path.join(file)).parse::<u64>().ok();
-        let (now, most) = (number("brightness")?, number("max_brightness")?);
-        let name = path.file_name()?.to_str()?.to_owned();
-        (now > 0 && most > 0).then_some((name, now, most))
-    })?;
+    let light = crate::backlight::read()?;
     let ask = async {
         let socket = tokio::net::UnixStream::connect(std::env::var_os("NIRI_SOCKET")?);
         let mut socket = socket.await.ok()?;
@@ -1243,15 +1240,14 @@ async fn panel_light() -> Option<(String, u8)> {
         serde_json::from_str::<Json>(&answer).ok()
     };
     let outputs = timeout(Duration::from_secs(2), ask).await.ok()??;
-    own_screen(&outputs["Ok"]["Outputs"]).then(|| {
-        let percent = ((now * 100 + most / 2) / most).clamp(1, 100);
-        (device, percent as u8)
-    })
+    own_screen(&outputs["Ok"]["Outputs"]).then_some(light)
 }
 fn own_screen(outputs: &Json) -> bool {
-    outputs.as_object().into_iter().flatten().any(|(name, o)| {
-        ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p)) && !o["current_mode"].is_null()
-    })
+    outputs
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(name, o)| crate::settings::built_in(name) && !o["current_mode"].is_null())
 }
 
 // ---- watching ----------------------------------------------------------------------
@@ -1563,7 +1559,7 @@ impl Source for LightWatch {
         News::Light(panel_light().await)
     }
     fn pause(look: Look) -> u64 {
-        if look.open { 1 } else { 30 }
+        if look.open || look.settings { 1 } else { 30 }
     }
 }
 
@@ -1585,10 +1581,7 @@ async fn perform(action: Action, secret: Option<Password>) -> Outcome {
             }
             Ok(())
         }
-        Action::Light(Some(device), level) => {
-            let level = format!("{}%", level.max(&3));
-            execute(&["brightnessctl", "-q", "-d", device, "set", &level]).await
-        }
+        Action::Light(Some(device), level) => crate::backlight::set(device, *level).await,
         Action::Light(None, level) => light_path()
             .and_then(|file| {
                 fs::create_dir_all(file.parent()?).ok()?;
@@ -1827,10 +1820,21 @@ impl Control {
         }
     }
 
+    pub fn panel_brightness(&self) -> Option<u8> {
+        self.panel.as_ref().map(|_| self.slides[1].value)
+    }
+
+    /// Follow the hardware keys in Settings without taking over its keyboard.
+    pub fn watch_brightness(&self, visible: bool) {
+        self.look
+            .send_if_modified(|look| std::mem::replace(&mut look.settings, visible) != visible);
+    }
+
     /// Tell the watchers what is on screen.
     fn point(&self, open: bool) {
         let now = Look {
             open,
+            settings: false,
             tab: self.tab,
             scan: self.scan,
         };
@@ -1932,6 +1936,7 @@ impl Control {
         let lines: Vec<_> = all.iter().map(|(_, _, words)| words.as_str()).collect();
         Status {
             words: lines.join("\n"),
+            battery_percentage: self.power.battery.map(|battery| battery.charge),
             glyphs: all
                 .iter()
                 .map(|(glyph, level, _)| (*glyph, *level))
@@ -2059,7 +2064,11 @@ impl Control {
     }
     /// The darkest setting that still lets the slider be found again.
     fn darkest(&self) -> u8 {
-        if self.panel.is_none() { 30 } else { 3 }
+        if self.panel.is_none() {
+            30
+        } else {
+            crate::backlight::MIN_BRIGHTNESS
+        }
     }
     fn roll(&mut self, lamp: bool, delta: mouse::ScrollDelta) -> Task<Msg> {
         let notches = self.slides[usize::from(lamp)].wheel.turn(delta);
@@ -3614,6 +3623,7 @@ mod tests {
         let mut c = Control::new();
         let s = c.status();
         assert_eq!((s.glyphs.len(), &*s.words), (1, "연결 안 됨"));
+        assert_eq!(s.battery_percentage, None);
         assert!(s.media.is_none());
         c = wireless();
         c.net.wired = Some(Wire {
@@ -3636,6 +3646,7 @@ mod tests {
         let s = c.status();
         let words = "유선 10.0.0.1\nhome 90%, 10.0.0.2\n블루투스\n음소거\n배터리 9%, 12분 남음";
         assert_eq!(s.words, words);
+        assert_eq!(s.battery_percentage, Some(9));
         let levels: Vec<_> = s.glyphs.iter().map(|g| g.1).collect();
         use Level::*;
         assert_eq!(levels, [Fine, Fine, Fine, Off, Empty]);
@@ -3721,6 +3732,22 @@ mod tests {
         c.collapse();
         assert_eq!(*rx.borrow(), Some(false));
         assert!(c.password.0.is_empty() && c.asking.is_none() && c.page().is_none());
+    }
+
+    #[test]
+    fn settings_follows_the_panel_without_intercepting_its_keys() {
+        let mut c = Control::new();
+        c.watch_brightness(true);
+        assert!(!c.look.borrow().open);
+        assert_eq!(LightWatch::pause(*c.look.borrow()), 1);
+        assert_eq!(c.panel_brightness(), None);
+        tell(&mut c, News::Light(Some(("panel".into(), 75))));
+        assert_eq!(c.panel_brightness(), Some(75));
+        let _ = c.update(Msg::Brightness(0));
+        assert_eq!(c.panel_brightness(), Some(crate::backlight::MIN_BRIGHTNESS));
+        assert_eq!(c.dim(), 0.);
+        c.watch_brightness(false);
+        assert_eq!(LightWatch::pause(*c.look.borrow()), 30);
     }
 
     #[test]

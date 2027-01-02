@@ -1267,7 +1267,7 @@ fn action_glyph(action: &str) -> &'static str {
     }
 }
 /// What a command behind a key does, by a part of it.
-const SPAWNS: [(&str, &str, &str); 12] = [
+const SPAWNS: [(&str, &str, &str); 14] = [
     ("@DEFAULT_AUDIO_SINK@ 0.1+", "소리 키우기", "\u{f057e}"),
     ("@DEFAULT_AUDIO_SINK@ 0.1-", "소리 줄이기", "\u{f0580}"),
     (
@@ -1285,6 +1285,8 @@ const SPAWNS: [(&str, &str, &str); 12] = [
     ("playerctl previous", "이전 곡", g::PREVIOUS),
     ("playerctl next", "다음 곡", g::NEXT),
     ("set +10%", "화면 밝게", g::SUN),
+    ("brightness-up", "화면 밝게", g::SUN),
+    ("brightness-down", "화면 어둡게", "\u{f00de}"),
     ("set 10%-", "화면 어둡게", "\u{f00de}"),
     ("ghostty", "터미널 열기", CONSOLE),
     ("swaylock", "화면 잠금", g::LOCK),

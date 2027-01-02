@@ -60,6 +60,10 @@ to your distribution. Save your work, log out and select **Niri** at login.
 
   ![Changing the dock size and the gaps between windows, then the network page](settings.gif)
 
+- **Laptop controls.** Under **설정 → 화면 → 노트북 화면**, adjust brightness
+  from 3% to 100%. The arrow keys move the slider by 5 percentage points
+  and the brightness keys by 10. Turn on **설정 → 잠금과 절전 → 배터리 잔량을 백분율로 표시**
+  to show the charge beside the battery icon in the top bar.
 - **Capture the screen.** Press **Ctrl + Alt + S** to capture an area, a window
   or the whole screen, with an optional delay of 3 or 10 seconds.
 - **Customize the background.** Right-click the wallpaper to open the gallery.
