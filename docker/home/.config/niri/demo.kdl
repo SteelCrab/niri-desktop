@@ -1,9 +1,0 @@
-// niri as the only window of an X server
-spawn-at-startup "dbus-update-activation-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET" "XDG_CURRENT_DESKTOP" "XMODIFIERS" "QT_IM_MODULES"
-xwayland-satellite { off; }
-input { mod-key-nested "Super"; }
-
-include "native.kdl"
-
-// the sharpness of the visitor's screen, written by serve.py
-include optional=true "scale.kdl"

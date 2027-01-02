@@ -11,30 +11,6 @@ Wayland layer surfaces. Install the niri compositor separately.
 
 *Recordings use an isolated session with invented files, notifications, music and network data.*
 
-## Try it in a browser
-
-Docker shows the whole desktop in a browser tab. Nothing is installed.
-
-```sh
-docker run --rm -p 127.0.0.1:6080:6080 ghcr.io/steelcrab/niri-desktop
-```
-
-Open <http://localhost:6080>. The lock screen's password is `niri`. The page
-itself has none, so keep `127.0.0.1` in the command: without it, anybody in
-your network can use this desktop and its terminal.
-
-- **Super** is ⌘ on a Mac and the left Alt key elsewhere.
-- **Some keys stay with the browser.** ⌘Q quits it and ⌘W closes the tab. Use
-  **Ctrl + Alt + W** to close a window, **Ctrl + Alt + T** for the terminal and
-  **Ctrl + Alt + L** to lock.
-- **Korean.** On a Mac, type with your own input method. Elsewhere, switch with
-  the 한/영 key or **Shift + Space**.
-- **Copy and paste** with **Ctrl + C** and **Ctrl + V**, also on a Mac, and with
-  Shift as well in the terminal. The clipboard is not shared with your computer.
-- **Not available:** Wi-Fi, Bluetooth, sound, brightness and sleep.
-
-Press Ctrl + C where you started it to end it. Every change goes with it.
-
 ## Install
 
 Use a current stable Rust toolchain with Cargo, a C linker, `pkg-config` and
