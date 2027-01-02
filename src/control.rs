@@ -403,12 +403,64 @@ pub enum Level {
     Empty,
 }
 pub struct Status {
-    pub glyphs: Vec<(&'static str, Level)>,
-    pub battery_percentage: Option<u8>,
+    glyphs: Vec<(&'static str, Level)>,
+    battery: Option<Battery>,
     /// One line per glyph, shown while the pointer rests on the button.
     pub words: String,
     /// Playing, title and artist, and what a click sends.
     pub media: Option<(bool, String, Msg)>,
+}
+
+impl Status {
+    pub fn icons<'a, M: 'a>(&self, percentage: bool) -> Element<'a, M> {
+        let numbered = self.battery.filter(|_| percentage);
+        // The last glyph is the battery. Replace it and reuse the space on both
+        // sides, so that neither the rest of the icons nor the clock moves.
+        let count = self.glyphs.len() - usize::from(numbered.is_some());
+        let mut icons = row![].spacing(7).align_y(Center);
+        for &(glyph, level) in &self.glyphs[..count] {
+            icons = icons.push(ui::icon(glyph, 16.).width(18).style(match level {
+                Level::Fine => ui::strong,
+                Level::Off => ui::faint,
+                Level::Low => ui::warn,
+                Level::Empty => ui::bad,
+            }));
+        }
+        match numbered {
+            Some(battery) => container(row![icons, battery.numbered()].spacing(4).align_y(Center))
+                .padding(iced::padding::left(11).right(5))
+                .into(),
+            None => container(icons).padding([0, 11]).into(),
+        }
+    }
+}
+
+impl Battery {
+    fn numbered<'a, M: 'a>(self) -> Element<'a, M> {
+        let paint = move |theme: &Theme| {
+            let t = ui::Tone::of(theme);
+            let (ink, paper) = match (self.state, self.level()) {
+                (Charge::Filling, _) => (t.on, t.accent),
+                (_, Level::Low) => (t.bg, t.warn),
+                (_, Level::Empty) => (t.bg, t.bad),
+                _ => (t.bg, t.strong),
+            };
+            container::Style {
+                background: Some(paper.into()),
+                text_color: Some(ink),
+                border: iced::border::rounded(3),
+                ..Default::default()
+            }
+        };
+        let label = text(format!("{}%", self.charge))
+            .font(ui::MEDIUM)
+            .size(if self.charge == 100 { 8.5 } else { 10.5 })
+            .wrapping(text::Wrapping::None)
+            .line_height(1.);
+        let body = container(label).center_x(24).center_y(14).style(paint);
+        let tip = container(space().width(2).height(6)).style(paint);
+        row![body, tip].spacing(1).align_y(Center).into()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1936,7 +1988,7 @@ impl Control {
         let lines: Vec<_> = all.iter().map(|(_, _, words)| words.as_str()).collect();
         Status {
             words: lines.join("\n"),
-            battery_percentage: self.power.battery.map(|battery| battery.charge),
+            battery: self.power.battery,
             glyphs: all
                 .iter()
                 .map(|(glyph, level, _)| (*glyph, *level))
@@ -3619,11 +3671,29 @@ mod tests {
     }
 
     #[test]
+    fn battery_percentage_fits_in_the_existing_status_slot() {
+        let mut c = Control::new();
+        let size = |s: Status, enabled| ui::natural(s.icons::<Msg>(enabled), f32::INFINITY);
+        let bare = size(c.status(), false);
+        assert_eq!(size(c.status(), true), bare);
+        for charge in [0, 9, 20, 58, 99, 100] {
+            c.power.battery = Some(Battery {
+                charge,
+                state: Charge::Draining,
+                minutes: 0,
+            });
+            let normal = size(c.status(), false);
+            assert_eq!(normal.width, bare.width + 25.);
+            assert_eq!(size(c.status(), true), normal);
+        }
+    }
+
+    #[test]
     fn status_has_a_line_for_every_glyph() {
         let mut c = Control::new();
         let s = c.status();
         assert_eq!((s.glyphs.len(), &*s.words), (1, "연결 안 됨"));
-        assert_eq!(s.battery_percentage, None);
+        assert_eq!(s.battery, None);
         assert!(s.media.is_none());
         c = wireless();
         c.net.wired = Some(Wire {
@@ -3646,7 +3716,7 @@ mod tests {
         let s = c.status();
         let words = "유선 10.0.0.1\nhome 90%, 10.0.0.2\n블루투스\n음소거\n배터리 9%, 12분 남음";
         assert_eq!(s.words, words);
-        assert_eq!(s.battery_percentage, Some(9));
+        assert_eq!(s.battery.unwrap().charge, 9);
         let levels: Vec<_> = s.glyphs.iter().map(|g| g.1).collect();
         use Level::*;
         assert_eq!(levels, [Fine, Fine, Fine, Off, Empty]);

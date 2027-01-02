@@ -1634,6 +1634,7 @@ impl Desktop {
         }
         right = right.push(self.tray.view(folded).map(Message::Tray));
         let status = self.control.status();
+        let state = status.icons(self.show_battery_percentage);
         if let Some((playing, name, toggle)) = status.media {
             let button = small(
                 if playing { g::PAUSE } else { g::PLAY },
@@ -1654,34 +1655,12 @@ impl Desktop {
                 "깨어 있기 끄기".into(),
             ));
         }
-        // One button for the connection, sound and battery. The values are in its hint and panel.
-        // Fixed slots, so that the bar stands still when a glyph changes.
-        let mut state = row![].spacing(7).align_y(Center);
-        for (glyph, level) in status.glyphs {
-            state = state.push(ui::icon(glyph, 16.).width(18).style(match level {
-                control::Level::Fine => ui::strong,
-                control::Level::Off => ui::faint,
-                control::Level::Low => ui::warn,
-                control::Level::Empty => ui::bad,
-            }));
-        }
-        if self.show_battery_percentage
-            && let Some(charge) = status.battery_percentage
-        {
-            state = state.push(
-                text(format!("{charge}%"))
-                    .size(13)
-                    .font(ui::MEDIUM)
-                    .width(38)
-                    .style(ui::strong),
-            );
-        }
         let open = self.current.is_some_and(|c| c.1 == Panel::Control);
         right = right.push(
             mouse_area(
                 button(container(state).center_y(Fill))
                     .height(30)
-                    .padding([0, 11])
+                    .padding(0)
                     .style(ui::pick(open))
                     .on_press(Message::Show(Panel::Control)),
             )
