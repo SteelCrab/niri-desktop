@@ -60,6 +60,12 @@ to your distribution. Save your work, log out and select **Niri** at login.
 
   ![Changing the dock size and the gaps between windows, then the network page](settings.gif)
 
+- **Laptop controls.** Under **설정 → 화면 → 노트북 화면**, adjust brightness
+  from 3% to 100%. The arrow keys move the slider by 5 percentage points
+  and the brightness keys by 10. Turn on **설정 → 잠금과 절전 → 배터리 잔량을 백분율로 표시**
+  to show the percentage inside the top bar battery icon. The icon fills
+  from the left as the charge rises. A green tip indicates external power.
+  The body also turns green while the battery is charging.
 - **Capture the screen.** Press **Ctrl + Alt + S** to capture an area, a window
   or the whole screen, with an optional delay of 3 or 10 seconds.
 - **Customize the background.** Right-click the wallpaper to open the gallery.
@@ -124,11 +130,20 @@ active connection may interrupt a remote session, so the page asks first.
 | Dock favorites | The `org.gnome.shell` schema, provided by `gnome-shell-common` on Ubuntu. Pins are shared with GNOME for this account. |
 | App defaults and wallpaper picker | `xdg-mime` and Zenity |
 | HEIC, AVIF, TIFF and SVG wallpapers | ImageMagick or `glycin-thumbnailer` |
-| Terminal and Korean input | Ghostty, IBus and `ibus-hangul` |
+| Terminal and Korean input | Ghostty, IBus, `ibus-hangul`, the GTK 4 IBus module (`ibus-gtk4` on Ubuntu) and `dconf` |
 | Sound and media | PipeWire, WirePlumber, `pactl` and `playerctl` |
 | Devices | `nmcli`, `nm-connection-editor`, `bluetoothctl`, `brightnessctl` and `powerprofilesctl` |
 | Lock and sleep | PAM, systemd-logind and swaylock as a fallback |
 | Session | MATE polkit agent, desktop portals and `xwayland-satellite` for X11 apps |
+
+To prevent lost spaces, punctuation and Backspace during Korean input, niri
+disables IBus Hangul's `use-event-forwarding` at login if you haven't set it.
+This setting applies across desktops on your account. To turn it back on, run
+`gsettings set org.freedesktop.ibus.engine.hangul use-event-forwarding true`.
+
+**Super + T** starts a separate Ghostty process using the GTK 4 IBus module.
+If Backspace stops working after Korean input in an existing terminal, use
+this shortcut to open a new window.
 
 ## Remote desktop
 

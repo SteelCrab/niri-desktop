@@ -25,7 +25,7 @@ binds {
     Ctrl+Print hotkey-overlay-title="화면 전체 캡처" { screenshot-screen; }
     Alt+Print hotkey-overlay-title="현재 창 캡처" { screenshot-window; }
     Ctrl+Alt+S repeat=false hotkey-overlay-title="화면 캡처 메뉴  [ ⌃⌥S ]" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" capture"#; }
-    Mod+T hotkey-overlay-title="터미널 열기  [ ⌘T, 예비 ⌃⌥T ]" { spawn "ghostty"; }
+    Mod+T hotkey-overlay-title="터미널 열기  [ ⌘T, 예비 ⌃⌥T ]" { spawn "env" "GTK_IM_MODULE=ibus" "ghostty" "--gtk-single-instance=false"; }
     Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색  [ ⌘D, 예비 ⌃⌥D ]" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" search"#; }
     Mod+Shift+C repeat=false hotkey-overlay-title="제어센터  [ ⌘⇧C ]" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" control"#; }
     Super+Alt+L repeat=false hotkey-overlay-title="화면 잠금  [ ⌘⌥L, 예비 ⌃⌥L ]" { spawn-sh r#""$HOME/.local/bin/niri-desktop" lock || exec swaylock"#; }

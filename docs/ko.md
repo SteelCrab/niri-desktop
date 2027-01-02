@@ -41,11 +41,17 @@ niri validate -c ~/.config/niri/config.kdl
 | 독 즐겨찾기 | `org.gnome.shell` 스키마. Ubuntu에서는 `gnome-shell-common`에 들어 있으며 같은 계정의 GNOME과 함께 씁니다. |
 | 기본 앱, 배경 사진 고르기 | `xdg-mime`, Zenity |
 | HEIC·AVIF·TIFF·SVG 배경 | ImageMagick 또는 `glycin-thumbnailer` |
-| 터미널과 한글 입력 | Ghostty, IBus, `ibus-hangul` |
+| 터미널과 한글 입력 | Ghostty, IBus, `ibus-hangul`, GTK 4용 IBus 모듈(Ubuntu의 `ibus-gtk4`), `dconf` |
 | 소리와 미디어 | PipeWire, WirePlumber, `pactl`, `playerctl` |
 | 장치 | `nmcli`, `nm-connection-editor`, `bluetoothctl`, `brightnessctl`, `powerprofilesctl` |
 | 잠금과 절전 | PAM, systemd-logind. 예비로 swaylock |
 | 세션 | MATE polkit 에이전트, 데스크톱 포털, X11 앱을 위한 `xwayland-satellite` |
+
+한글 입력 중 공백·기호·백스페이스가 누락되는 문제를 막기 위해 niri 로그인 시 IBus 한글의 `use-event-forwarding` 값이 지정되지 않았으면 끕니다.
+같은 계정의 다른 데스크톱에도 적용됩니다. 직접 지정한 값은 유지하므로 다시 켜려면 `gsettings set org.freedesktop.ibus.engine.hangul use-event-forwarding true`를 실행하세요.
+
+**Super + T**는 Ghostty를 새 프로세스로 열고 GTK 4용 IBus 모듈을 직접 사용합니다.
+이전에 열어 둔 터미널에서 한글 입력 후 백스페이스가 멈추면 이 단축키로 새 창을 여세요.
 
 ## 시작하기
 
@@ -67,13 +73,18 @@ niri validate -c ~/.config/niri/config.kdl
 
 | 탭 | 바꿀 수 있는 항목 |
 | --- | --- |
-| 화면 | 배율 50~200%, 해상도, 여러 화면의 상대 위치, 라이트·다크·시스템 기본값, 웹페이지도 어둡게 |
+| 화면 | 노트북 화면 밝기, 배율 50~200%, 해상도, 여러 화면의 상대 위치, 라이트·다크·시스템 기본값, 웹페이지도 어둡게 |
 | 창 | 독 크기 70~160%, 실행 중인 앱도 표시, 창 사이 간격, 테두리 두께, 모서리 반경, 새 창 너비, 애니메이션 |
 | 마우스 | 커서 크기, 스크롤과 포인터 속도, 왼손잡이 모드, 터치패드와 마우스의 자연 스크롤, 탭하여 클릭 |
 | 키보드 | 키 반복 대기 시간과 속도, 입력 테스트 |
 | 기본 앱 | 웹, 폴더, 사진, 동영상, 음악, PDF, 텍스트 파일을 열 앱 |
 | 네트워크 | 와이파이와 유선 상태, IP 주소, 게이트웨이, DNS, 저장된 연결 |
-| 잠금과 절전 | 자동 잠금, 화면 끄기, 배터리와 전원 연결 중의 자동 절전, 절전 전에 잠금, 뚜껑을 닫을 때의 동작 |
+| 잠금과 절전 | 배터리 잔량 백분율 표시, 자동 잠금, 화면 끄기, 배터리와 전원 연결 중의 자동 절전, 절전 전에 잠금, 뚜껑을 닫을 때의 동작 |
+
+내장 화면의 밝기는 **설정 → 화면 → 노트북 화면**에서 3~100%로 조절합니다.
+슬라이더에 초점을 두면 좌우 방향키로 5%씩 바꿀 수 있습니다. 키보드의 밝기 키는 10%씩 바꿉니다.
+상단 바의 배터리 아이콘은 잔량만큼 왼쪽부터 채워집니다. 전원에 연결하면 오른쪽 단자가 초록색으로 바뀌고, 충전 중에는 몸통도 초록색으로 표시됩니다.
+**설정 → 잠금과 절전 → 배터리 잔량을 백분율로 표시**를 켜면 아이콘 안에 숫자와 %가 나타납니다.
 
 ![독 크기와 창 사이 간격을 바꾸고 네트워크 탭을 여는 모습](settings.gif)
 

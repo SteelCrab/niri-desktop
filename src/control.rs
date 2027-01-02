@@ -45,7 +45,6 @@ mod glyph {
     pub const OFFLINE: &str = "\u{f0c9c}";
     pub const BLUETOOTH_BUSY: &str = "\u{f00b1}";
     pub const BLUETOOTH_OFF: &str = "\u{f00b2}";
-    pub const PLUG: &str = "\u{f06a5}";
     pub const DAY: &str = "\u{f05a8}";
     pub const LEAF: &str = "\u{f032a}";
     pub const SCALES: &str = "\u{f05d1}";
@@ -99,6 +98,7 @@ enum Tab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Look {
     open: bool,
+    settings: bool,
     tab: Tab,
     /// Counts presses of the search button.
     scan: u32,
@@ -222,14 +222,110 @@ pub enum News {
     Light(Option<(String, u8)>),
 }
 
-impl Wifi {
-    fn glyph(&self) -> &'static str {
+/// The bar has room for a dot and three arcs. The panel uses the same signal
+/// thresholds for its font icons, including secured networks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WifiSignal {
+    Off,
+    Disconnected,
+    Limited,
+    Connected(u8),
+}
+
+impl<M> canvas::Program<M> for WifiSignal {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        theme: &Theme,
+        bounds: iced::Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use iced::{Color, Point, Radians};
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        // Repaint the whole slot when an arc or a status mark disappears.
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
+        let t = ui::Tone::of(theme);
+        let dim = ui::mix(t.bg, t.strong, if t.light { 0.25 } else { 0.28 });
+        let lit = match *self {
+            Self::Connected(strength) => 1 + g::signal_arcs(strength),
+            Self::Limited => 4,
+            Self::Off | Self::Disconnected => 0,
+        };
+        let color = |index| match lit {
+            0 => t.faint,
+            _ if index < lit => t.strong,
+            _ => dim,
+        };
+        let pen = |width, color| {
+            canvas::Stroke::default()
+                .with_width(width)
+                .with_color(color)
+                .with_line_cap(canvas::LineCap::Round)
+        };
+        let center = Point::new(9., 13.4);
+        if *self != Self::Disconnected {
+            frame.fill(&canvas::Path::circle(center, 1.53), color(0));
+        }
+        for (i, radius) in [4.45, 7.95, 11.45].into_iter().enumerate() {
+            if i == 0 && *self == Self::Disconnected {
+                continue;
+            }
+            let arc = canvas::Path::new(|p| {
+                p.arc(canvas::path::Arc {
+                    center,
+                    radius,
+                    start_angle: Radians(-2.34),
+                    end_angle: Radians(-0.80159),
+                });
+            });
+            frame.stroke(&arc, pen(1.93, color(i + 1)));
+        }
+
+        let mut line =
+            |a, b, width, color| frame.stroke(&canvas::Path::line(a, b), pen(width, color));
         match self {
+            Self::Off => {
+                let (a, b) = (Point::new(2.6, 1.6), Point::new(15.4, 14.4));
+                line(a, b, 4.3, t.bg);
+                line(a, b, 1.75, t.dim);
+            }
+            Self::Disconnected => {
+                for (width, ink) in [(4., t.bg), (1.65, t.dim)] {
+                    line(Point::new(7., 10.), Point::new(11., 14.), width, ink);
+                    line(Point::new(11., 10.), Point::new(7., 14.), width, ink);
+                }
+            }
+            Self::Limited => {
+                let top = Point::new(15.7, 8.7);
+                line(top, Point::new(15.7, 14.3), 4.5, t.bg);
+                line(top, Point::new(15.7, 11.4), 1.9, t.warn);
+                frame.fill(&canvas::Path::circle(Point::new(15.7, 14.2), 1.05), t.warn);
+            }
+            Self::Connected(_) => {}
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+impl Wifi {
+    fn signal(&self) -> WifiSignal {
+        match self {
+            _ if !self.on => WifiSignal::Off,
+            _ if self.name.is_empty() => WifiSignal::Disconnected,
+            _ if self.ip.is_empty() => WifiSignal::Limited,
+            _ => WifiSignal::Connected(self.strength),
+        }
+    }
+    fn glyph(&self) -> &'static str {
+        match self.signal() {
             _ if self.device.is_empty() => glyph::SIGNAL_DEAD,
-            _ if !self.on => glyph::SIGNAL_OFF,
-            _ if self.name.is_empty() => glyph::SIGNAL_NONE,
-            _ if self.ip.is_empty() => glyph::SIGNAL_LIMITED,
-            _ => g::signal(self.strength, false),
+            WifiSignal::Off => glyph::SIGNAL_OFF,
+            WifiSignal::Disconnected => glyph::SIGNAL_NONE,
+            WifiSignal::Limited => glyph::SIGNAL_LIMITED,
+            WifiSignal::Connected(strength) => g::signal(strength, false),
         }
     }
     fn words(&self) -> String {
@@ -288,13 +384,6 @@ impl Blue {
     }
 }
 impl Battery {
-    fn glyph(self) -> &'static str {
-        match self.state {
-            Charge::Filling => g::battery(self.charge, true),
-            Charge::Draining => g::battery(self.charge, false),
-            Charge::Full | Charge::Plugged => glyph::PLUG,
-        }
-    }
     fn level(self) -> Level {
         match self.charge {
             _ if self.state != Charge::Draining => Level::Fine,
@@ -401,12 +490,129 @@ pub enum Level {
     Low,
     Empty,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarIcon {
+    Glyph(&'static str, Level),
+    Wifi(WifiSignal),
+}
 pub struct Status {
-    pub glyphs: Vec<(&'static str, Level)>,
-    /// One line per glyph, shown while the pointer rests on the button.
+    icons: Vec<BarIcon>,
+    battery: Option<Battery>,
+    /// One line per icon, shown while the pointer rests on the button.
     pub words: String,
     /// Playing, title and artist, and what a click sends.
     pub media: Option<(bool, String, Msg)>,
+}
+
+impl Status {
+    pub fn icons<'a, M: 'a>(&self, percentage: bool) -> Element<'a, M> {
+        let mut icons = row![].spacing(7).align_y(Center);
+        for &icon in &self.icons {
+            icons = match icon {
+                BarIcon::Wifi(signal) => icons.push(canvas(signal).width(18).height(16)),
+                BarIcon::Glyph(glyph, level) => {
+                    icons.push(ui::icon(glyph, 16.).width(18).style(match level {
+                        Level::Fine => ui::strong,
+                        Level::Off => ui::faint,
+                        Level::Low => ui::warn,
+                        Level::Empty => ui::bad,
+                    }))
+                }
+            };
+        }
+        if let Some(battery) = self.battery {
+            if percentage {
+                // Keep the same slot: 4 + 27 + 5 = 7 + 18 + 11.
+                return container(row![icons, battery.icon(true)].spacing(4).align_y(Center))
+                    .padding(iced::padding::left(11).right(5))
+                    .into();
+            }
+            icons = icons.push(battery.icon(false));
+        }
+        container(icons).padding([0, 11]).into()
+    }
+}
+
+impl Battery {
+    /// The terminal stays green while plugged in, even when charge is paused.
+    fn colors(self, t: ui::Tone) -> (iced::Color, iced::Color) {
+        let power = if t.light {
+            iced::Color::from_rgb8(8, 113, 78)
+        } else {
+            iced::Color::from_rgb8(105, 230, 174)
+        };
+        let level = match self.level() {
+            Level::Empty => t.bad,
+            Level::Low => t.warn,
+            _ => t.strong,
+        };
+        match self.state {
+            Charge::Filling => (power, power),
+            Charge::Draining => (level, level),
+            Charge::Plugged | Charge::Full => (level, power),
+        }
+    }
+
+    fn icon<'a, M: 'a>(self, percentage: bool) -> Element<'a, M> {
+        let (width, height, tip, radius) = if percentage {
+            (24., 14, 6, 3)
+        } else {
+            (15., 10, 4, 2)
+        };
+        let label = percentage.then(|| {
+            text(format!("{}%", self.charge))
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..ui::SANS
+                })
+                .size(if self.charge == 100 { 8. } else { 9.5 })
+                .wrapping(text::Wrapping::None)
+                .line_height(1.)
+        });
+        let body = container(label)
+            .center_x(width)
+            .center_y(height)
+            .padding(iced::padding::bottom(1))
+            .style(move |theme| {
+                let t = ui::Tone::of(theme);
+                let (color, _) = self.colors(t);
+                // Keep the digits legible on both sides of the fill boundary.
+                let fill = if percentage {
+                    ui::mix(t.bg, color, if t.light { 0.44 } else { 0.35 })
+                } else {
+                    color
+                };
+                let background = match self.charge {
+                    0 => t.bg.into(),
+                    100 => fill.into(),
+                    n => {
+                        // Leave a visible pixel at either extreme inside the 1px border.
+                        let inner = width - 2.;
+                        let filled = (inner * f32::from(n) / 100.).clamp(1., inner - 1.);
+                        let edge = (1. + filled) / width;
+                        iced::gradient::Linear::new(iced::Degrees(90.))
+                            .add_stop(edge - 0.001, fill)
+                            .add_stop(edge + 0.001, t.bg)
+                            .into()
+                    }
+                };
+                container::Style {
+                    background: Some(background),
+                    text_color: Some(t.strong),
+                    border: iced::border::rounded(radius)
+                        .width(1)
+                        .color(ui::mix(t.bg, color, 0.82)),
+                    ..Default::default()
+                }
+            });
+        let terminal =
+            container(space().width(2).height(tip)).style(move |theme| container::Style {
+                background: Some(self.colors(ui::Tone::of(theme)).1.into()),
+                border: iced::border::rounded(1),
+                ..Default::default()
+            });
+        row![body, terminal].spacing(1).align_y(Center).into()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1021,7 +1227,7 @@ fn bare_battery() -> Option<Battery> {
         .filter(|p| read(p.join("type")) == "Battery" && read(p.join("scope")) != "Device")
         .find_map(|p| {
             Some(Battery {
-                charge: read(p.join("capacity")).parse().ok()?,
+                charge: read(p.join("capacity")).parse::<u8>().ok()?.min(100),
                 state: match read(p.join("status")).as_str() {
                     "Charging" => Charge::Filling,
                     "Discharging" => Charge::Draining,
@@ -1228,12 +1434,7 @@ fn light_path() -> Option<PathBuf> {
 }
 /// The laptop's own screen, if niri is showing something on it.
 async fn panel_light() -> Option<(String, u8)> {
-    let (device, now, most) = entries("/sys/class/backlight").iter().find_map(|path| {
-        let number = |file| read(path.join(file)).parse::<u64>().ok();
-        let (now, most) = (number("brightness")?, number("max_brightness")?);
-        let name = path.file_name()?.to_str()?.to_owned();
-        (now > 0 && most > 0).then_some((name, now, most))
-    })?;
+    let light = crate::backlight::read()?;
     let ask = async {
         let socket = tokio::net::UnixStream::connect(std::env::var_os("NIRI_SOCKET")?);
         let mut socket = socket.await.ok()?;
@@ -1243,15 +1444,14 @@ async fn panel_light() -> Option<(String, u8)> {
         serde_json::from_str::<Json>(&answer).ok()
     };
     let outputs = timeout(Duration::from_secs(2), ask).await.ok()??;
-    own_screen(&outputs["Ok"]["Outputs"]).then(|| {
-        let percent = ((now * 100 + most / 2) / most).clamp(1, 100);
-        (device, percent as u8)
-    })
+    own_screen(&outputs["Ok"]["Outputs"]).then_some(light)
 }
 fn own_screen(outputs: &Json) -> bool {
-    outputs.as_object().into_iter().flatten().any(|(name, o)| {
-        ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p)) && !o["current_mode"].is_null()
-    })
+    outputs
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(name, o)| crate::settings::built_in(name) && !o["current_mode"].is_null())
 }
 
 // ---- watching ----------------------------------------------------------------------
@@ -1563,7 +1763,7 @@ impl Source for LightWatch {
         News::Light(panel_light().await)
     }
     fn pause(look: Look) -> u64 {
-        if look.open { 1 } else { 30 }
+        if look.open || look.settings { 1 } else { 30 }
     }
 }
 
@@ -1585,10 +1785,7 @@ async fn perform(action: Action, secret: Option<Password>) -> Outcome {
             }
             Ok(())
         }
-        Action::Light(Some(device), level) => {
-            let level = format!("{}%", level.max(&3));
-            execute(&["brightnessctl", "-q", "-d", device, "set", &level]).await
-        }
+        Action::Light(Some(device), level) => crate::backlight::set(device, *level).await,
         Action::Light(None, level) => light_path()
             .and_then(|file| {
                 fs::create_dir_all(file.parent()?).ok()?;
@@ -1827,10 +2024,21 @@ impl Control {
         }
     }
 
+    pub fn panel_brightness(&self) -> Option<u8> {
+        self.panel.as_ref().map(|_| self.slides[1].value)
+    }
+
+    /// Follow the hardware keys in Settings without taking over its keyboard.
+    pub fn watch_brightness(&self, visible: bool) {
+        self.look
+            .send_if_modified(|look| std::mem::replace(&mut look.settings, visible) != visible);
+    }
+
     /// Tell the watchers what is on screen.
     fn point(&self, open: bool) {
         let now = Look {
             open,
+            settings: false,
             tab: self.tab,
             scan: self.scan,
         };
@@ -1901,21 +2109,28 @@ impl Control {
 
     /// Everything the top bar shows about this machine.
     pub fn status(&self) -> Status {
-        let level = |fine| if fine { Level::Fine } else { Level::Off };
-        let mut all: Vec<(&'static str, Level, String)> = vec![];
+        let mut icons = Vec::new();
+        let mut lines = Vec::new();
+        let mut add = |icon, words| {
+            icons.push(icon);
+            lines.push(words);
+        };
         let wired = self.net.wired.as_ref().filter(|w| w.on);
         let wifi = self.net.wifi.as_ref().filter(|w| !w.device.is_empty());
         if let Some(w) = wired {
-            all.push((g::ETHERNET, Level::Fine, w.words()));
+            add(BarIcon::Glyph(g::ETHERNET, Level::Fine), w.words());
         }
         if let Some(w) = wifi {
-            all.push((w.glyph(), level(!w.name.is_empty()), w.words()));
+            add(BarIcon::Wifi(w.signal()), w.words());
         }
         if wired.is_none() && wifi.is_none() {
-            all.push((glyph::OFFLINE, Level::Off, "연결 안 됨".into()));
+            add(
+                BarIcon::Glyph(glyph::OFFLINE, Level::Off),
+                "연결 안 됨".into(),
+            );
         }
         if let Some(b) = self.blue.as_ref().filter(|b| b.on) {
-            all.push((b.glyph(), Level::Fine, b.words()));
+            add(BarIcon::Glyph(b.glyph(), Level::Fine), b.words());
         }
         if self.sound.as_ref().is_some_and(|s| !s.name.is_empty()) {
             let (muted, value) = (self.muted(), self.slides[0].value);
@@ -1924,18 +2139,16 @@ impl Control {
             } else {
                 format!("소리 {value}%")
             };
-            all.push((g::speaker(muted, value), level(!muted), words));
+            let level = if muted { Level::Off } else { Level::Fine };
+            add(BarIcon::Glyph(g::speaker(muted, value), level), words);
         }
         if let Some(b) = self.power.battery {
-            all.push((b.glyph(), b.level(), b.words()));
+            lines.push(b.words());
         }
-        let lines: Vec<_> = all.iter().map(|(_, _, words)| words.as_str()).collect();
         Status {
             words: lines.join("\n"),
-            glyphs: all
-                .iter()
-                .map(|(glyph, level, _)| (*glyph, *level))
-                .collect(),
+            battery: self.power.battery,
+            icons,
             media: self.media.as_ref().map(|m| {
                 let name = match m.artist.as_str() {
                     "" => m.title.clone(),
@@ -2059,7 +2272,11 @@ impl Control {
     }
     /// The darkest setting that still lets the slider be found again.
     fn darkest(&self) -> u8 {
-        if self.panel.is_none() { 30 } else { 3 }
+        if self.panel.is_none() {
+            30
+        } else {
+            crate::backlight::MIN_BRIGHTNESS
+        }
     }
     fn roll(&mut self, lamp: bool, delta: mouse::ScrollDelta) -> Task<Msg> {
         let notches = self.slides[usize::from(lamp)].wheel.turn(delta);
@@ -2743,14 +2960,9 @@ impl Control {
     fn footer(&self) -> Element<'_, Msg> {
         let mut line = row![].align_y(Center);
         if let Some(b) = self.power.battery {
-            let style = match b.level() {
-                Level::Empty => ui::bad,
-                Level::Low => ui::warn,
-                _ => ui::dim,
-            };
             line = line.push(
                 row![
-                    ui::icon(b.glyph(), 16.).width(18).style(style),
+                    b.icon(false),
                     text(format!("{}%", b.charge)).size(13.5).font(ui::MEDIUM),
                     tail(b.outlook()),
                 ]
@@ -3610,10 +3822,103 @@ mod tests {
     }
 
     #[test]
-    fn status_has_a_line_for_every_glyph() {
+    fn charging_icon_only_fills_to_the_reported_percentage() {
+        use iced::advanced::{Layout, layout::Limits, renderer::Headless, widget::Tree};
+        use iced::{Rectangle, Size};
+        for percentage in [false, true] {
+            let width = if percentage { 27 } else { 18 };
+            let height = if percentage { 14 } else { 10 };
+            let size = Size::new(width as f32, height as f32);
+            let sample = |charge| {
+                let b = Battery {
+                    charge,
+                    state: Charge::Filling,
+                    minutes: 0,
+                };
+                let mut icon = b.icon::<Msg>(percentage);
+                let mut r = iced::Renderer::new(ui::SANS, 15.into());
+                let mut tree = Tree::new(icon.as_widget());
+                let node =
+                    icon.as_widget_mut()
+                        .layout(&mut tree, &r, &Limits::new(Size::ZERO, size));
+                icon.as_widget().draw(
+                    &tree,
+                    &mut r,
+                    &Theme::Dark,
+                    &Default::default(),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &Rectangle::with_size(size),
+                );
+                let pixels = r.screenshot(Size::new(width, height), 1., iced::Color::BLACK);
+                // Sample the first interior row, clear of the label and rounded corners.
+                let row = &pixels.as_chunks::<4>().0[width as usize..];
+                [row[4], row[width as usize - 8]]
+            };
+            let [left, right] = sample(50);
+            assert_ne!(left, right);
+            assert_eq!(sample(0), [right, right]);
+            assert_eq!(sample(100), [left, left]);
+        }
+    }
+
+    #[test]
+    fn battery_percentage_fits_in_the_existing_status_slot() {
+        let mut c = Control::new();
+        let size = |s: Status, enabled| ui::natural(s.icons::<Msg>(enabled), f32::INFINITY);
+        let bare = size(c.status(), false);
+        assert_eq!(size(c.status(), true), bare);
+        for charge in 0..=100 {
+            c.power.battery = Some(Battery {
+                charge,
+                state: Charge::Draining,
+                minutes: 0,
+            });
+            let normal = size(c.status(), false);
+            assert_eq!(normal.width, bare.width + 25.);
+            assert_eq!(size(c.status(), true), normal);
+        }
+    }
+
+    #[test]
+    fn wifi_arcs_follow_the_network_list_and_keep_their_slot() {
+        let mut c = wireless();
+        let size = |s: &Status| ui::natural(s.icons::<Msg>(true), f32::INFINITY);
+        let slot = size(&Control::new().status());
+        for (strength, arcs) in [
+            (0, 0),
+            (30, 0),
+            (31, 1),
+            (55, 1),
+            (56, 2),
+            (78, 2),
+            (79, 3),
+            (100, 3),
+        ] {
+            c.net.wifi.as_mut().unwrap().strength = strength;
+            let status = c.status();
+            assert_eq!(
+                status.icons,
+                [BarIcon::Wifi(WifiSignal::Connected(strength))]
+            );
+            assert_eq!(g::signal_arcs(strength), arcs);
+            assert_eq!(size(&status), slot);
+        }
+        c.net.wifi.as_mut().unwrap().ip.clear();
+        assert_eq!(c.status().icons, [BarIcon::Wifi(WifiSignal::Limited)]);
+        c.net.wifi.as_mut().unwrap().name.clear();
+        assert_eq!(c.status().icons, [BarIcon::Wifi(WifiSignal::Disconnected)]);
+        c.net.wifi.as_mut().unwrap().on = false;
+        assert_eq!(c.status().icons, [BarIcon::Wifi(WifiSignal::Off)]);
+        assert_eq!(size(&c.status()), slot);
+    }
+
+    #[test]
+    fn status_has_a_line_for_every_icon() {
         let mut c = Control::new();
         let s = c.status();
-        assert_eq!((s.glyphs.len(), &*s.words), (1, "연결 안 됨"));
+        assert_eq!((s.icons.len(), &*s.words), (1, "연결 안 됨"));
+        assert_eq!(s.battery, None);
         assert!(s.media.is_none());
         c = wireless();
         c.net.wired = Some(Wire {
@@ -3636,14 +3941,22 @@ mod tests {
         let s = c.status();
         let words = "유선 10.0.0.1\nhome 90%, 10.0.0.2\n블루투스\n음소거\n배터리 9%, 12분 남음";
         assert_eq!(s.words, words);
-        let levels: Vec<_> = s.glyphs.iter().map(|g| g.1).collect();
-        use Level::*;
-        assert_eq!(levels, [Fine, Fine, Fine, Off, Empty]);
+        assert_eq!(s.battery.unwrap().charge, 9);
+        assert!(matches!(
+            s.icons.as_slice(),
+            [
+                BarIcon::Glyph(g::ETHERNET, Level::Fine),
+                BarIcon::Wifi(WifiSignal::Connected(90)),
+                BarIcon::Glyph(_, Level::Fine),
+                BarIcon::Glyph(_, Level::Off),
+            ]
+        ));
+        assert_eq!(s.battery.unwrap().level(), Level::Empty);
         assert!(matches!(s.media, Some((false, name, Msg::Track("PlayPause"))) if name == "Song"));
         // Radios that are off, or a chip that is stuck, are not worth a place.
         c.blue.as_mut().unwrap().on = false;
         c.net.wifi = Some(Wifi::default());
-        assert_eq!(c.status().glyphs.len(), 3);
+        assert_eq!(c.status().icons.len(), 2);
     }
 
     #[test]
@@ -3721,6 +4034,22 @@ mod tests {
         c.collapse();
         assert_eq!(*rx.borrow(), Some(false));
         assert!(c.password.0.is_empty() && c.asking.is_none() && c.page().is_none());
+    }
+
+    #[test]
+    fn settings_follows_the_panel_without_intercepting_its_keys() {
+        let mut c = Control::new();
+        c.watch_brightness(true);
+        assert!(!c.look.borrow().open);
+        assert_eq!(LightWatch::pause(*c.look.borrow()), 1);
+        assert_eq!(c.panel_brightness(), None);
+        tell(&mut c, News::Light(Some(("panel".into(), 75))));
+        assert_eq!(c.panel_brightness(), Some(75));
+        let _ = c.update(Msg::Brightness(0));
+        assert_eq!(c.panel_brightness(), Some(crate::backlight::MIN_BRIGHTNESS));
+        assert_eq!(c.dim(), 0.);
+        c.watch_brightness(false);
+        assert_eq!(LightWatch::pause(*c.look.borrow()), 30);
     }
 
     #[test]
