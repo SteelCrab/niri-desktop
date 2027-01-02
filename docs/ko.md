@@ -41,11 +41,17 @@ niri validate -c ~/.config/niri/config.kdl
 | 독 즐겨찾기 | `org.gnome.shell` 스키마. Ubuntu에서는 `gnome-shell-common`에 들어 있으며 같은 계정의 GNOME과 함께 씁니다. |
 | 기본 앱, 배경 사진 고르기 | `xdg-mime`, Zenity |
 | HEIC·AVIF·TIFF·SVG 배경 | ImageMagick 또는 `glycin-thumbnailer` |
-| 터미널과 한글 입력 | Ghostty, IBus, `ibus-hangul` |
+| 터미널과 한글 입력 | Ghostty, IBus, `ibus-hangul`, GTK 4용 IBus 모듈(Ubuntu의 `ibus-gtk4`), `dconf` |
 | 소리와 미디어 | PipeWire, WirePlumber, `pactl`, `playerctl` |
 | 장치 | `nmcli`, `nm-connection-editor`, `bluetoothctl`, `brightnessctl`, `powerprofilesctl` |
 | 잠금과 절전 | PAM, systemd-logind. 예비로 swaylock |
 | 세션 | MATE polkit 에이전트, 데스크톱 포털, X11 앱을 위한 `xwayland-satellite` |
+
+한글 입력 중 공백·기호·백스페이스가 누락되는 문제를 막기 위해 niri 로그인 시 IBus 한글의 `use-event-forwarding` 값이 지정되지 않았으면 끕니다.
+같은 계정의 다른 데스크톱에도 적용됩니다. 직접 지정한 값은 유지하므로 다시 켜려면 `gsettings set org.freedesktop.ibus.engine.hangul use-event-forwarding true`를 실행하세요.
+
+**Super + T**는 Ghostty를 새 프로세스로 열고 GTK 4용 IBus 모듈을 직접 사용합니다.
+이전에 열어 둔 터미널에서 한글 입력 후 백스페이스가 멈추면 이 단축키로 새 창을 여세요.
 
 ## 시작하기
 
