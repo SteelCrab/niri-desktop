@@ -16,12 +16,16 @@ use iced::{
     font::Weight,
     widget::{button, column, container, row, space, text},
 };
+use rustix::process::{Pid, Signal, kill_process};
 use std::{
+    env, fs,
     io::Write,
     os::unix::{
+        ffi::OsStrExt,
         net::UnixDatagram,
         process::{CommandExt, ExitStatusExt},
     },
+    path::Path,
     process::Command,
     thread,
     time::{Duration, Instant},
@@ -52,6 +56,20 @@ fn myself() -> Command {
     command.arg0("niri-desktop").arg("lock");
     command
 }
+/// The lock screens of this session. The same user may have another session with its own.
+fn screens(proc: &Path, session: &[Vec<u8>]) -> Vec<Pid> {
+    let here = |dir: &Path| {
+        fs::read(dir.join("comm")).is_ok_and(|name| name == b"swaylock\n")
+            && fs::read(dir.join("environ")).is_ok_and(|all| {
+                let all: Vec<_> = all.split(|byte| *byte == 0).collect();
+                session.iter().all(|one| all.contains(&one.as_slice()))
+            })
+    };
+    let all = fs::read_dir(proc).into_iter().flatten().flatten();
+    all.filter(|entry| here(&entry.path()))
+        .filter_map(|entry| Pid::from_raw(entry.file_name().to_str()?.parse().ok()?))
+        .collect()
+}
 /// Locks, and does not rest until the right password was given.
 fn keep() -> i32 {
     // An open panel would hold the keyboard after unlocking.
@@ -60,8 +78,15 @@ fn keep() -> i32 {
         let _ = socket.send_to(b"close", path);
     }
     // A lock screen that is there already must not open with what was typed before. Programs that
-    // do not know this signal ignore it, such as the real swaylock.
-    ipc::run("pkill", &["-URG", "-x", "swaylock"]);
+    // do not know this signal ignore it, such as the real swaylock. Nothing is started for this,
+    // because the lock must not wait for another program.
+    let session = ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"].map(|name| {
+        let value = env::var_os(name).unwrap_or_default();
+        [name.as_bytes(), b"=", value.as_bytes()].concat()
+    });
+    for screen in screens(Path::new("/proc"), &session) {
+        let _ = kill_process(screen, Signal::URG);
+    }
     let mut failures = 0;
     let mut died = Instant::now();
     loop {
@@ -418,9 +443,9 @@ impl Lock {
         .padding([4, 12])
         .into()
     }
-    /// Nothing is being typed while a password is checked.
+    /// Nothing is being typed while a password is checked that may open the screen.
     fn waiting(&self) -> bool {
-        self.checking.is_some() && self.typed.0.is_empty()
+        self.checking.is_some() && self.typed.0.is_empty() && (!self.void || self.next.is_some())
     }
     fn dots(&self) -> Element<'_, Msg> {
         let (count, phase) = match self.checking.filter(|_| self.waiting()) {
@@ -682,6 +707,7 @@ mod tests {
             sent(&mut lock);
             enter(&mut lock, "secret");
             ask(&mut lock);
+            assert_eq!(seen(&lock), (0, false), "the field of a new lock is empty");
             assert!(!lock.answer(Verdict::Wrong, String::new()));
             assert_eq!(sent(&mut lock), None, "waiting");
             assert!(lock.remark.is_none(), "nobody is there to read it");
@@ -693,10 +719,34 @@ mod tests {
             sent(&mut lock);
             ask(&mut lock);
             enter(&mut lock, "secret");
+            assert_eq!(seen(&lock), (6, true));
             assert!(!lock.answer(Verdict::Right, String::new()), "checked");
             assert_eq!(sent(&mut lock).unwrap(), "secret", "typed after it");
             assert!(lock.answer(Verdict::Right, String::new()));
         }
+    }
+    #[test]
+    fn only_the_lock_screens_of_this_session_are_told() {
+        let proc = env::temp_dir().join(format!("niri-lock-{}", std::process::id()));
+        for (id, name, display, folder) in [
+            ("11", "swaylock", "wayland-1", "/run/user/7"),
+            ("12", "swaylock", "wayland-10", "/run/user/7"),
+            ("13", "swaylock", "wayland-1", "/tmp/run"),
+            ("14", "niri-desktop", "wayland-1", "/run/user/7"),
+            ("self", "swaylock", "wayland-1", "/run/user/7"),
+        ] {
+            let at = proc.join(id);
+            let all = format!("A=1\0WAYLAND_DISPLAY={display}\0XDG_RUNTIME_DIR={folder}\0");
+            fs::create_dir_all(&at).unwrap();
+            fs::write(at.join("comm"), format!("{name}\n")).unwrap();
+            fs::write(at.join("environ"), all).unwrap();
+        }
+        // This one ends at the very moment.
+        fs::create_dir_all(proc.join("15")).unwrap();
+        let session = ["XDG_RUNTIME_DIR=/run/user/7", "WAYLAND_DISPLAY=wayland-1"];
+        let found = screens(&proc, &session.map(|one| one.as_bytes().to_vec()));
+        fs::remove_dir_all(&proc).unwrap();
+        assert_eq!(found, [Pid::from_raw(11).unwrap()]);
     }
     #[test]
     fn an_empty_field_is_not_a_guess() {

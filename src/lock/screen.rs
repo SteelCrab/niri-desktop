@@ -398,14 +398,24 @@ async fn watch(connection: &Connection) -> Result<End> {
                     s.touch(Part::Field);
                 }
                 News::Answer(verdict, said) => {
+                    // A new request to lock goes first if it is there, as a key or as a signal.
+                    // The runtime notices signals only when it gets a turn.
+                    queue.roundtrip(&mut s)?;
+                    tokio::task::yield_now().await;
+                    tokio::select! {
+                        biased;
+                        _ = relock.recv() => s.relock(),
+                        () = std::future::ready(()) => {}
+                    }
                     free |= s.lock.answer(verdict, said);
                     s.touch(Part::Field);
                 }
             },
             _ = release.recv() => free = true,
             _ = relock.recv() => {
-                s.lock.relock();
-                s.dirty = [true; 3];
+                // What was typed before it may still be on its way.
+                queue.roundtrip(&mut s)?;
+                s.relock();
             }
             () = tokio::time::sleep(s.soon()) => {}
         }
@@ -440,6 +450,11 @@ fn print(renderer: &mut iced::Renderer, (w, h): (u32, u32), scale: f32) -> Resul
 impl State {
     fn touch(&mut self, part: Part) {
         self.dirty[part as usize] = true;
+    }
+    /// Somebody asks for the lock again.
+    fn relock(&mut self) {
+        self.lock.relock();
+        self.dirty = [true; 3];
     }
     /// Somebody is there.
     fn wake(&mut self) {
