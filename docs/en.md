@@ -169,7 +169,7 @@ The desktop shows them as ⌘ and ⌥. If the client intercepts
 a shortcut, the last column lists fallback keys defined in
 [config/niri/native.kdl](../config/niri/native.kdl).
 
-| Keys | Action | RDP alternative |
+| Keys | Action | Fallback |
 | --- | --- | --- |
 | Super + D | Search apps, commands and shortcuts | Ctrl + Alt + D |
 | Super + Shift + C | Toggle the control center | |
@@ -178,7 +178,7 @@ a shortcut, the last column lists fallback keys defined in
 | Tap Super | Toggle the overview | |
 | Super + Q | Close the focused window | Ctrl + Alt + W |
 | Super + Shift + F | Toggle fullscreen | Ctrl + Alt + F |
-| Super + Alt + L | Lock the screen | |
+| Super + Alt + L | Lock the screen | Ctrl + Alt + L |
 | Super + Shift + E | Show the logout confirmation | Ctrl + Alt + Q |
 | Print Screen | Select an area to capture. Add Ctrl for the whole screen or Alt for the window. | |
 | Ctrl + Alt + S | Open the capture menu | |

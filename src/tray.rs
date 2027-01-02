@@ -500,7 +500,11 @@ async fn get_item(bus: &Connection, entry: &str) -> Option<Item> {
     } else if kind.ends_with("firecrab") {
         "Firecrab".to_owned()
     } else {
+        // The input method adds a paragraph to its name.
         string(&props, "Title")
+            .lines()
+            .next()
+            .unwrap_or_default()
             .chars()
             .filter(|c| !c.is_control())
             .take(45)

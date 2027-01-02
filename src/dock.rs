@@ -14,7 +14,8 @@ use iced::{
     futures::{SinkExt, Stream},
     mouse,
     widget::{
-        button, column, container, mouse_area, operation, row, scrollable, space, text, text_input,
+        button, column, container, mouse_area, operation, row, scrollable, sensor, space, text,
+        text_input,
     },
 };
 use std::{
@@ -240,6 +241,7 @@ impl Entry {
             _ if hay.name.starts_with(token) => 2,
             _ if at_word(&hay.name, token) => 3,
             _ if self.kind == Kind::App && hay.detail.starts_with(token) => 3,
+            _ if self.kind == Kind::App && n > 2 && at_word(&hay.extra, token) => 3,
             _ if hay.name.contains(token) => 5,
             _ if at_word(&hay.detail, token) => 6,
             _ if clear && hay.name_keys == typed => 1,
@@ -2158,12 +2160,6 @@ impl Dock {
                     return Task::none();
                 }
                 let task = self.refresh();
-                // On a busy machine the panel may have appeared after the first try.
-                let task = if self.query.is_empty() && self.preedit.is_empty() {
-                    Task::batch([task, operation::focus(INPUT)])
-                } else {
-                    task
-                };
                 // Keep the row that was picked with the arrow keys.
                 if let Some(at) = old.and_then(|old| {
                     self.lines
@@ -2329,6 +2325,8 @@ impl Dock {
         .style(ui::field)
         .on_input(Msg::Query)
         .on_submit(Msg::Submit);
+        // It takes the keyboard once it is drawn. On a busy machine that can be long after opening.
+        let input = sensor(input).on_show(|_| Msg::Focus);
         let results: Element<'_, Msg> = if self.lines.is_empty() {
             container(text("찾는 앱이 없습니다").size(14).style(ui::dim))
                 .center_x(Fill)
@@ -3125,8 +3123,10 @@ mod tests {
             command("units", "calculator for units"),
             calc,
             app("x.desktop", "Name=Office\nExec=sh").unwrap(),
+            command("x-sums", ""),
         ];
         assert_eq!(names(&items, "calc"), ["계산기", "calcurse", "units", "?"]);
+        assert_eq!(names(&items, "sums"), ["계산기", "x-sums", "?"]);
         assert_eq!(names(&items, "office"), ["Office", "계산기", "?"]);
         // Forgotten 한/영 switch, and a syllable that is still being composed.
         assert_eq!(names(&items, "rPtksrl")[0], "계산기");

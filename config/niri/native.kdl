@@ -25,5 +25,6 @@ binds {
     Ctrl+Alt+W hotkey-overlay-title="창 닫기 (예비)  [ ⌃⌥W ]" { close-window; }
     Ctrl+Alt+F repeat=false hotkey-overlay-title="전체 화면 (예비)  [ ⌃⌥F ]" { fullscreen-window; }
     Ctrl+Alt+K hotkey-overlay-title="단축키 안내 (예비)  [ ⌃⌥K ]" { show-hotkey-overlay; }
+    Ctrl+Alt+L repeat=false hotkey-overlay-title="화면 잠금 (예비)  [ ⌃⌥L ]" { spawn-sh r#""$HOME/.local/bin/niri-desktop" lock || exec swaylock"#; }
     Ctrl+Alt+Q hotkey-overlay-title="로그아웃 (예비)  [ ⌃⌥Q ]" { quit; }
 }

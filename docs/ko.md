@@ -140,7 +140,7 @@ niri validate -c ~/.config/niri/config.kdl
 Super는 윈도우 키입니다. 맥에서는 Super 대신 Command(⌘), Alt 대신 Option(⌥)을 누르세요. 화면에도 ⌘와 ⌥로 표시합니다.
 마지막 열의 예비 키는 [native.kdl](../config/niri/native.kdl)을 적용한 세션에서 사용할 수 있습니다.
 
-| 단축키 | 동작 | RDP 예비 키 |
+| 단축키 | 동작 | 예비 키 |
 | --- | --- | --- |
 | Super + D | 앱, 명령어, 단축키 검색 | Ctrl + Alt + D |
 | Super + Shift + C | 제어센터 열기·닫기 | |
@@ -149,7 +149,7 @@ Super는 윈도우 키입니다. 맥에서는 Super 대신 Command(⌘), Alt 대
 | Super만 눌렀다 떼기 | 전체 창 한눈에 보기·돌아가기 | |
 | Super + Q | 현재 창 닫기 | Ctrl + Alt + W |
 | Super + Shift + F | 전체 화면 켜기·끄기 | Ctrl + Alt + F |
-| Super + Alt + L | 화면 잠금 | |
+| Super + Alt + L | 화면 잠금 | Ctrl + Alt + L |
 | Super + Shift + E | 로그아웃 확인 창 열기 | Ctrl + Alt + Q |
 | Print Screen | 영역 캡처. Ctrl을 함께 누르면 화면 전체, Alt를 함께 누르면 현재 창 캡처 | |
 | Ctrl + Alt + S | 화면 캡처 메뉴 열기 | |

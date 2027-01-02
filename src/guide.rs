@@ -57,7 +57,7 @@ const GROUPS: [(&str, &[Shortcut]); 4] = [
             (Demo::Terminal, "터미널", "⌘ T", "⌃ ⌥ T"),
             (Demo::Overlay, "기본 단축키 목록", "⌘ ⇧ ／", "⌃ ⌥ K"),
             (Demo::Close, "창 닫기", "⌘ Q", "⌃ ⌥ W"),
-            (Demo::Lock, "화면 잠금", "⌘ ⌥ L", ""),
+            (Demo::Lock, "화면 잠금", "⌘ ⌥ L", "⌃ ⌥ L"),
             (Demo::Quit, "로그아웃 확인", "⌘ ⇧ E", "⌃ ⌥ Q"),
         ],
     ),
@@ -181,10 +181,7 @@ pub fn view(chosen: usize, seconds: f32) -> Element<'static, Message> {
     let (demo, name, keys, spare) = *shortcuts().nth(chosen).unwrap_or(&GROUPS[0].1[0]);
     let spare = (!spare.is_empty()).then(|| {
         row![
-            text("원격 접속 예비 키")
-                .size(13)
-                .width(Fill)
-                .style(ui::dim),
+            text("예비 키").size(13).width(Fill).style(ui::dim),
             ui::keycaps(spare)
         ]
         .align_y(Center)

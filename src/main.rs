@@ -132,7 +132,6 @@ enum Message {
     Restore,
     Power(rest::Power),
     Logout,
-    FocusInput,
     Focused(Id),
     Unfocused,
     Gone(Id),
@@ -762,7 +761,6 @@ impl Desktop {
                 self.style.screen = self.screen(&output);
                 self.style.open()
             }
-            Panel::Search => later(90, Message::FocusInput),
             Panel::Control => self.control.refresh(true).map(Message::Control),
             _ => Task::none(),
         };
@@ -1053,9 +1051,7 @@ impl Desktop {
                 let (next, open) = self.surface(Panel::Search, place.output);
                 self.current = Some((next, Panel::Search));
                 self.opened = Instant::now();
-                return Task::done(M::RemoveWindow(id))
-                    .chain(open)
-                    .chain(later(60, M::FocusInput));
+                return Task::done(M::RemoveWindow(id)).chain(open);
             }
             M::NewWindow => self.new_window = Some(Instant::now()),
             M::Ground(true) => return self.handle(M::Command("wallpaper".into())),
@@ -1302,9 +1298,6 @@ impl Desktop {
                 }
                 _ => {}
             },
-            M::FocusInput if shown == Some(Panel::Search) => {
-                return iced::widget::operation::focus("search-input");
-            }
             M::Settings(m) => match m {
                 settings::Msg::Network(network::Msg::Wifi) => {
                     let output = self.clicked_output();

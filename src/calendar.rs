@@ -115,6 +115,14 @@ fn one_line(s: &str) -> String {
         .take(300)
         .collect()
 }
+/// What niri says after a screenshot, as in config/mako/config.
+fn korean(words: &str) -> &str {
+    match words {
+        "Screenshot captured" => "화면을 캡처했습니다",
+        "You can paste the image from the clipboard." => "바로 붙여넣을 수 있습니다",
+        _ => words,
+    }
+}
 /// Width of a character in Noto Sans CJK KR, in em.
 fn em(c: char) -> f32 {
     match c {
@@ -187,8 +195,11 @@ fn note(m: &Fields, live: bool) -> Option<Note> {
     .find_map(tray::named);
     Some(Note {
         id: u32::try_from(m.get("id")?).ok()?,
-        title: one_line(field(m, "summary")),
-        body: one_line(&plain(field(m, "body"), &["b", "i", "u", "a", "img"])),
+        title: one_line(korean(field(m, "summary"))),
+        body: one_line(&plain(
+            korean(field(m, "body")),
+            &["b", "i", "u", "a", "img"],
+        )),
         icon,
         desktop: if desktop.starts_with('-') || desktop.contains('/') {
             String::new()
