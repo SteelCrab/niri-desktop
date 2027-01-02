@@ -100,17 +100,22 @@ pub mod g {
             LEVELS[(usize::from(charge) / 10).clamp(1, 10) - 1]
         }
     }
-    pub fn signal(strength: u8, locked: bool) -> &'static str {
-        match (strength, locked) {
-            (0..=30, false) => "\u{f091f}",
-            (31..=55, false) => "\u{f0922}",
-            (56..=78, false) => "\u{f0925}",
-            (_, false) => "\u{f0928}",
-            (0..=30, true) => "\u{f0921}",
-            (31..=55, true) => "\u{f0924}",
-            (56..=78, true) => "\u{f0927}",
-            (_, true) => "\u{f092a}",
+    pub fn signal_arcs(strength: u8) -> usize {
+        match strength {
+            0..=30 => 0,
+            31..=55 => 1,
+            56..=78 => 2,
+            _ => 3,
         }
+    }
+    pub fn signal(strength: u8, locked: bool) -> &'static str {
+        const LEVELS: [[&str; 2]; 4] = [
+            ["\u{f091f}", "\u{f0921}"],
+            ["\u{f0922}", "\u{f0924}"],
+            ["\u{f0925}", "\u{f0927}"],
+            ["\u{f0928}", "\u{f092a}"],
+        ];
+        LEVELS[signal_arcs(strength)][usize::from(locked)]
     }
 }
 
