@@ -391,7 +391,8 @@ binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
-    Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
+    // 한글 조합 뒤에도 백스페이스가 동작하도록 Ghostty의 GTK 입력기를 IBus에 직접 연결한다.
+    Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "env" "GTK_IM_MODULE=ibus" "ghostty" "--gtk-single-instance=false"; }
     Mod+D repeat=false hotkey-overlay-title="앱·명령어·단축키 검색" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" search"#; }
     Mod+Shift+C repeat=false hotkey-overlay-title="제어센터" { spawn-sh r#"exec "$HOME/.local/bin/niri-desktop" control"#; }
     Super+Alt+L repeat=false hotkey-overlay-title="Lock the Screen" { spawn-sh r#""$HOME/.local/bin/niri-desktop" lock || exec swaylock"#; }
@@ -727,7 +728,14 @@ environment {
     XMODIFIERS "@im=ibus"
     QT_IM_MODULES "wayland;ibus"
 }
-spawn-at-startup "ibus" "start" "--type=wayland"
+// Wayland에서 한글 입력 중 공백·기호·백스페이스가 빠지지 않도록 한다.
+// 사용자가 직접 지정한 값은 유지한다.
+spawn-sh-at-startup r#"
+    if value=$(dconf read /org/freedesktop/ibus/engine/hangul/use-event-forwarding) && [ -z "$value" ]; then
+        gsettings set org.freedesktop.ibus.engine.hangul use-event-forwarding false
+    fi
+    exec ibus start --type=wayland
+"#
 // 이미 한글이면 그대로 둔다. 다시 고르면 치던 글자가 끊긴다
 spawn-sh-at-startup r#"for i in $(seq 20); do [ "$(ibus engine)" = hangul ] && break; ibus engine hangul; sleep 0.5; done"#
 
