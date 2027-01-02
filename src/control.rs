@@ -45,7 +45,6 @@ mod glyph {
     pub const OFFLINE: &str = "\u{f0c9c}";
     pub const BLUETOOTH_BUSY: &str = "\u{f00b1}";
     pub const BLUETOOTH_OFF: &str = "\u{f00b2}";
-    pub const PLUG: &str = "\u{f06a5}";
     pub const DAY: &str = "\u{f05a8}";
     pub const LEAF: &str = "\u{f032a}";
     pub const SCALES: &str = "\u{f05d1}";
@@ -289,13 +288,6 @@ impl Blue {
     }
 }
 impl Battery {
-    fn glyph(self) -> &'static str {
-        match self.state {
-            Charge::Filling => g::battery(self.charge, true),
-            Charge::Draining => g::battery(self.charge, false),
-            Charge::Full | Charge::Plugged => glyph::PLUG,
-        }
-    }
     fn level(self) -> Level {
         match self.charge {
             _ if self.state != Charge::Draining => Level::Fine,
@@ -413,12 +405,8 @@ pub struct Status {
 
 impl Status {
     pub fn icons<'a, M: 'a>(&self, percentage: bool) -> Element<'a, M> {
-        let numbered = self.battery.filter(|_| percentage);
-        // The last glyph is the battery. Replace it and reuse the space on both
-        // sides, so that neither the rest of the icons nor the clock moves.
-        let count = self.glyphs.len() - usize::from(numbered.is_some());
         let mut icons = row![].spacing(7).align_y(Center);
-        for &(glyph, level) in &self.glyphs[..count] {
+        for &(glyph, level) in &self.glyphs {
             icons = icons.push(ui::icon(glyph, 16.).width(18).style(match level {
                 Level::Fine => ui::strong,
                 Level::Off => ui::faint,
@@ -426,40 +414,98 @@ impl Status {
                 Level::Empty => ui::bad,
             }));
         }
-        match numbered {
-            Some(battery) => container(row![icons, battery.numbered()].spacing(4).align_y(Center))
-                .padding(iced::padding::left(11).right(5))
-                .into(),
-            None => container(icons).padding([0, 11]).into(),
+        if let Some(battery) = self.battery {
+            if percentage {
+                // Keep the same slot: 4 + 27 + 5 = 7 + 18 + 11.
+                return container(row![icons, battery.icon(true)].spacing(4).align_y(Center))
+                    .padding(iced::padding::left(11).right(5))
+                    .into();
+            }
+            icons = icons.push(battery.icon(false));
         }
+        container(icons).padding([0, 11]).into()
     }
 }
 
 impl Battery {
-    fn numbered<'a, M: 'a>(self) -> Element<'a, M> {
-        let paint = move |theme: &Theme| {
-            let t = ui::Tone::of(theme);
-            let (ink, paper) = match (self.state, self.level()) {
-                (Charge::Filling, _) => (t.on, t.accent),
-                (_, Level::Low) => (t.bg, t.warn),
-                (_, Level::Empty) => (t.bg, t.bad),
-                _ => (t.bg, t.strong),
-            };
-            container::Style {
-                background: Some(paper.into()),
-                text_color: Some(ink),
-                border: iced::border::rounded(3),
-                ..Default::default()
-            }
+    /// The terminal stays green while plugged in, even when charge is paused.
+    fn colors(self, t: ui::Tone) -> (iced::Color, iced::Color) {
+        let power = if t.light {
+            iced::Color::from_rgb8(8, 113, 78)
+        } else {
+            iced::Color::from_rgb8(105, 230, 174)
         };
-        let label = text(format!("{}%", self.charge))
-            .font(ui::MEDIUM)
-            .size(if self.charge == 100 { 8.5 } else { 10.5 })
-            .wrapping(text::Wrapping::None)
-            .line_height(1.);
-        let body = container(label).center_x(24).center_y(14).style(paint);
-        let tip = container(space().width(2).height(6)).style(paint);
-        row![body, tip].spacing(1).align_y(Center).into()
+        let level = match self.level() {
+            Level::Empty => t.bad,
+            Level::Low => t.warn,
+            _ => t.strong,
+        };
+        match self.state {
+            Charge::Filling => (power, power),
+            Charge::Draining => (level, level),
+            Charge::Plugged | Charge::Full => (level, power),
+        }
+    }
+
+    fn icon<'a, M: 'a>(self, percentage: bool) -> Element<'a, M> {
+        let (width, height, tip, radius) = if percentage {
+            (24., 14, 6, 3)
+        } else {
+            (15., 10, 4, 2)
+        };
+        let label = percentage.then(|| {
+            text(format!("{}%", self.charge))
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..ui::SANS
+                })
+                .size(if self.charge == 100 { 8. } else { 9.5 })
+                .wrapping(text::Wrapping::None)
+                .line_height(1.)
+        });
+        let body = container(label)
+            .center_x(width)
+            .center_y(height)
+            .padding(iced::padding::bottom(1))
+            .style(move |theme| {
+                let t = ui::Tone::of(theme);
+                let (color, _) = self.colors(t);
+                // Keep the digits legible on both sides of the fill boundary.
+                let fill = if percentage {
+                    ui::mix(t.bg, color, if t.light { 0.44 } else { 0.35 })
+                } else {
+                    color
+                };
+                let background = match self.charge {
+                    0 => t.bg.into(),
+                    100 => fill.into(),
+                    n => {
+                        // Leave a visible pixel at either extreme inside the 1px border.
+                        let inner = width - 2.;
+                        let filled = (inner * f32::from(n) / 100.).clamp(1., inner - 1.);
+                        let edge = (1. + filled) / width;
+                        iced::gradient::Linear::new(iced::Degrees(90.))
+                            .add_stop(edge - 0.001, fill)
+                            .add_stop(edge + 0.001, t.bg)
+                            .into()
+                    }
+                };
+                container::Style {
+                    background: Some(background),
+                    text_color: Some(t.strong),
+                    border: iced::border::rounded(radius)
+                        .width(1)
+                        .color(ui::mix(t.bg, color, 0.82)),
+                    ..Default::default()
+                }
+            });
+        let terminal =
+            container(space().width(2).height(tip)).style(move |theme| container::Style {
+                background: Some(self.colors(ui::Tone::of(theme)).1.into()),
+                border: iced::border::rounded(1),
+                ..Default::default()
+            });
+        row![body, terminal].spacing(1).align_y(Center).into()
     }
 }
 
@@ -1075,7 +1121,7 @@ fn bare_battery() -> Option<Battery> {
         .filter(|p| read(p.join("type")) == "Battery" && read(p.join("scope")) != "Device")
         .find_map(|p| {
             Some(Battery {
-                charge: read(p.join("capacity")).parse().ok()?,
+                charge: read(p.join("capacity")).parse::<u8>().ok()?.min(100),
                 state: match read(p.join("status")).as_str() {
                     "Charging" => Charge::Filling,
                     "Discharging" => Charge::Draining,
@@ -1982,12 +2028,15 @@ impl Control {
             };
             all.push((g::speaker(muted, value), level(!muted), words));
         }
-        if let Some(b) = self.power.battery {
-            all.push((b.glyph(), b.level(), b.words()));
-        }
-        let lines: Vec<_> = all.iter().map(|(_, _, words)| words.as_str()).collect();
+        let battery = self.power.battery.map(Battery::words);
+        let words = all
+            .iter()
+            .map(|(_, _, words)| words.as_str())
+            .chain(battery.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
         Status {
-            words: lines.join("\n"),
+            words,
             battery: self.power.battery,
             glyphs: all
                 .iter()
@@ -2804,14 +2853,9 @@ impl Control {
     fn footer(&self) -> Element<'_, Msg> {
         let mut line = row![].align_y(Center);
         if let Some(b) = self.power.battery {
-            let style = match b.level() {
-                Level::Empty => ui::bad,
-                Level::Low => ui::warn,
-                _ => ui::dim,
-            };
             line = line.push(
                 row![
-                    ui::icon(b.glyph(), 16.).width(18).style(style),
+                    b.icon(false),
                     text(format!("{}%", b.charge)).size(13.5).font(ui::MEDIUM),
                     tail(b.outlook()),
                 ]
@@ -3671,12 +3715,53 @@ mod tests {
     }
 
     #[test]
+    fn charging_icon_only_fills_to_the_reported_percentage() {
+        use iced::advanced::{Layout, layout::Limits, renderer::Headless, widget::Tree};
+        use iced::{Rectangle, Size};
+        for percentage in [false, true] {
+            let width = if percentage { 27 } else { 18 };
+            let height = if percentage { 14 } else { 10 };
+            let size = Size::new(width as f32, height as f32);
+            let sample = |charge| {
+                let b = Battery {
+                    charge,
+                    state: Charge::Filling,
+                    minutes: 0,
+                };
+                let mut icon = b.icon::<Msg>(percentage);
+                let mut r = iced::Renderer::new(ui::SANS, 15.into());
+                let mut tree = Tree::new(icon.as_widget());
+                let node =
+                    icon.as_widget_mut()
+                        .layout(&mut tree, &r, &Limits::new(Size::ZERO, size));
+                icon.as_widget().draw(
+                    &tree,
+                    &mut r,
+                    &Theme::Dark,
+                    &Default::default(),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &Rectangle::with_size(size),
+                );
+                let pixels = r.screenshot(Size::new(width, height), 1., iced::Color::BLACK);
+                // Sample the first interior row, clear of the label and rounded corners.
+                let row = &pixels.as_chunks::<4>().0[width as usize..];
+                [row[4], row[width as usize - 8]]
+            };
+            let [left, right] = sample(50);
+            assert_ne!(left, right);
+            assert_eq!(sample(0), [right, right]);
+            assert_eq!(sample(100), [left, left]);
+        }
+    }
+
+    #[test]
     fn battery_percentage_fits_in_the_existing_status_slot() {
         let mut c = Control::new();
         let size = |s: Status, enabled| ui::natural(s.icons::<Msg>(enabled), f32::INFINITY);
         let bare = size(c.status(), false);
         assert_eq!(size(c.status(), true), bare);
-        for charge in [0, 9, 20, 58, 99, 100] {
+        for charge in 0..=100 {
             c.power.battery = Some(Battery {
                 charge,
                 state: Charge::Draining,
@@ -3719,12 +3804,13 @@ mod tests {
         assert_eq!(s.battery.unwrap().charge, 9);
         let levels: Vec<_> = s.glyphs.iter().map(|g| g.1).collect();
         use Level::*;
-        assert_eq!(levels, [Fine, Fine, Fine, Off, Empty]);
+        assert_eq!(levels, [Fine, Fine, Fine, Off]);
+        assert_eq!(s.battery.unwrap().level(), Empty);
         assert!(matches!(s.media, Some((false, name, Msg::Track("PlayPause"))) if name == "Song"));
         // Radios that are off, or a chip that is stuck, are not worth a place.
         c.blue.as_mut().unwrap().on = false;
         c.net.wifi = Some(Wifi::default());
-        assert_eq!(c.status().glyphs.len(), 3);
+        assert_eq!(c.status().glyphs.len(), 2);
     }
 
     #[test]
